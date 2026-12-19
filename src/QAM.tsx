@@ -41,7 +41,7 @@ import {
 import { ErrorBanner } from "./ErrorBanner";
 import { guard, reportError } from "./errors";
 import { Footer } from "./Footer";
-import { t } from "./i18n";
+import { LANG_PREFS, LangPref, langOptionLabel, setLangPref, t, useLang } from "./i18n";
 import { ROUTE } from "./Page";
 import { nextTrack, prevTrack, setVolume, togglePlay, usePlayer } from "./player/usePlayer";
 import { announceProvider } from "./providerChange";
@@ -248,6 +248,7 @@ function QamMiniPlayer() {
 }
 
 export function QAM() {
+  const { pref: langPref } = useLang();
   const [view, sv] = useState<View>(S.view);
   const [provider, sp] = useState<Provider>(S.provider);
   const [qr, sq] = useState<string | null>(S.qr);
@@ -676,7 +677,15 @@ export function QAM() {
       </PanelSection>
 
       {(view === "pick" || view === "account") && (
-        <PanelSection title={t("uiStyle")}>
+        <PanelSection title={t("appearanceAndLang")}>
+          <PanelSectionRow>
+            <DropdownItem
+              label={t("language")}
+              rgOptions={LANG_PREFS.map((lp) => ({ data: lp, label: langOptionLabel(lp) }))}
+              selectedOption={langPref}
+              onChange={(o) => setLangPref(o.data as LangPref)}
+            />
+          </PanelSectionRow>
           <PanelSectionRow>
             <DropdownItem
               label={t("uiStyle")}

@@ -20,7 +20,7 @@ import {
 } from "react-icons/fa";
 
 import { Album, Artist, Song, api } from "../api";
-import { t } from "../i18n";
+import { t, useLang } from "../i18n";
 import { playQueue } from "../player/usePlayer";
 import { usePageAutoFocus } from "../ui/AppShell";
 import { SONG_ROW_GAP, SONG_ROW_HEIGHT, SongRows, songListStyle } from "../ui/SongRow";
@@ -55,6 +55,7 @@ function folderLabel(path: string): string {
 }
 
 export function LocalLibrary() {
+  const { lang } = useLang();
   const initialFocus = usePageAutoFocus();
   const [roots, setRoots] = useState(loadRoots);
   const [songs, setSongs] = useState<Song[] | null>(() =>
@@ -190,7 +191,7 @@ export function LocalLibrary() {
       }
     }
     return Array.from(map.values());
-  }, [songs]);
+  }, [songs, lang]);
 
   const artists = useMemo<Artist[]>(() => {
     if (!songs) return [];
@@ -202,7 +203,7 @@ export function LocalLibrary() {
       }
     }
     return Array.from(map.values());
-  }, [songs]);
+  }, [songs, lang]);
 
   return (
     <div

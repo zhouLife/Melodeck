@@ -4,7 +4,7 @@
 import { Navigation } from "@decky/ui";
 
 import { Album, api } from "../api";
-import { t } from "../i18n";
+import { t, useLang } from "../i18n";
 import { unwrapList, useAsync } from "../ui/useAsync";
 import { CollectionPage } from "./CollectionPage";
 
@@ -18,6 +18,7 @@ export function openAlbumDetail(a: Album) {
 }
 
 export function AlbumDetailPage() {
+  useLang();
   const album = currentAlbum;
   const songs = useAsync(
     () =>

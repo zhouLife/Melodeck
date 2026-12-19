@@ -1,12 +1,12 @@
 import { addEventListener, callable, removeEventListener } from "@decky/api";
 
-import { t } from "./i18n";
+import { I18nKey, t } from "./i18n";
 
 // 前端对 bridge(main.py)的唯一接口层:RPC 与事件在此集中声明、统一类型,便于复用。
 // 改动务必与 bridge 的 callable / emit 对应。
 
 // Provider/bridge failures use stable codes. Unknown diagnostics must never reach the UI.
-const ERR_CODES: Record<string, string> = {
+const ERR_CODES: Record<string, I18nKey> = {
   invalid_request: "errInvalidRequest",
   timeout: "errTimeout",
   // 区分两种超时:timeout = 后端整体不响应;upstream_timeout = 音乐源单次请求超时

@@ -4,7 +4,7 @@
 import { Navigation } from "@decky/ui";
 
 import { Playlist, SearchResult } from "../api";
-import { fmtCount, t } from "../i18n";
+import { fmtCount, t, useLang } from "../i18n";
 import { unwrapList, usePaged } from "../ui/useAsync";
 import { CollectionPage } from "./CollectionPage";
 
@@ -20,6 +20,7 @@ export function makePagedDetail(
   };
 
   function Page() {
+    useLang();
     const item = current;
     const { items: songs, loadMore } = usePaged(
       (offset) =>

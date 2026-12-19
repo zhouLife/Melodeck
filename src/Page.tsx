@@ -16,7 +16,7 @@ import { NCMApp } from "./apps/ncm/NCMApp";
 import { QQApp } from "./apps/qq/QQApp";
 import { RadioApp } from "./apps/radio/RadioApp";
 import { ErrorBanner } from "./ErrorBanner";
-import { t } from "./i18n";
+import { LANG_PREFS, langOptionLabel, setLangPref, t, useLang } from "./i18n";
 import { announceProvider, onProviderChanged } from "./providerChange";
 import { STYLE_PRESETS, resolveUiVars, useUiStyle } from "./ui/appearance";
 import { ThemeStyles } from "./ui/styles";
@@ -25,6 +25,7 @@ import { PROVIDER_PALETTES, theme } from "./ui/theme";
 export const ROUTE = "/music";
 
 export function Page() {
+  const { pref: langPref } = useLang();
   const [provider, setProvider] = useState<Provider | undefined>(undefined);
   const uiStyle = useUiStyle();
 
@@ -140,6 +141,25 @@ export function Page() {
               <div style={{ fontSize: "0.86em", color: theme.textDim, marginTop: "0.2rem" }}>
                 {t("sourcePickerHint")}
               </div>
+              <Focusable
+                className="dm-interactive dm-chip"
+                onActivate={() => {
+                  const idx = LANG_PREFS.indexOf(langPref);
+                  setLangPref(LANG_PREFS[(idx + 1) % LANG_PREFS.length]);
+                }}
+                style={{
+                  marginTop: "0.55rem",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  padding: "0.28rem 0.78rem",
+                  borderRadius: theme.radiusPill,
+                  fontSize: "0.78em",
+                  color: theme.text,
+                  background: theme.surface2,
+                }}
+              >
+                {langOptionLabel(langPref)}
+              </Focusable>
             </div>
 
             <Focusable

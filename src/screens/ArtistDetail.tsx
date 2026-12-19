@@ -4,7 +4,7 @@
 import { Navigation } from "@decky/ui";
 
 import { Artist, api } from "../api";
-import { t } from "../i18n";
+import { t, useLang } from "../i18n";
 import { unwrapList, useAsync } from "../ui/useAsync";
 import { CollectionPage } from "./CollectionPage";
 
@@ -18,6 +18,7 @@ export function openArtistDetail(a: Artist) {
 }
 
 export function ArtistDetailPage() {
+  useLang();
   const artist = currentArtist;
   const songs = useAsync(
     () =>

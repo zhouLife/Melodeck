@@ -3,6 +3,8 @@ import { FaTag } from "react-icons/fa";
 // 构建时由 rollup.config.js 从 package.json 注入,发版改版本号即自动跟上
 import VERSION from "melodeck:version";
 
+import { t } from "./i18n";
+
 const rowStyle: React.CSSProperties = { display: "flex", alignItems: "center", gap: "0.4rem" };
 
 // 底部次级信息:左对齐、暗色、显示当前版本。
@@ -21,7 +23,7 @@ export function Footer() {
     >
       <div style={rowStyle}>
         <FaTag />
-        <span>Version: {VERSION}</span>
+        <span>{t("versionLabel")}: {VERSION}</span>
       </div>
     </div>
   );

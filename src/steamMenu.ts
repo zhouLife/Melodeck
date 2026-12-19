@@ -22,7 +22,7 @@ import { FaMusic } from "react-icons/fa";
 import { api } from "./api";
 import { ROUTE } from "./Page";
 import { onProviderChanged } from "./providerChange";
-import { t } from "./i18n";
+import { onLangChange, t } from "./i18n";
 
 const ITEM_KEY = "melodeck-menu-item";
 const RETRY_MS = 1000;
@@ -169,6 +169,10 @@ function fuse(reason?: unknown): void {
     offProviderSub();
     offProviderSub = null;
   }
+  if (offLangSub) {
+    offLangSub();
+    offLangSub = null;
+  }
   if (timer) {
       clearInterval(timer);
       timer = null;
@@ -302,6 +306,7 @@ function ieWrapperFor(OrigIe: any): any {
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let offProviderSub: (() => void) | null = null;
+let offLangSub: (() => void) | null = null;
 let patched: { fiber: any; original: any } | null = null;
 
 // 已包裹的 fe fiber 仍挂在 React 树上(沿 return 能走到 HostRoot)→ 本轮无事可做。
@@ -383,6 +388,9 @@ export function enableMenuInjection(): void {
   offProviderSub = onProviderChanged((p) => {
     providerSelected = !!p;
   });
+  offLangSub = onLangChange(() => {
+    tryPatch();
+  });
   timer = setInterval(tryPatch, RETRY_MS); // 菜单 remount 后需重打,故周期重试
   tryPatch();
 }
@@ -393,6 +401,10 @@ export function disableMenuInjection(): void {
   if (offProviderSub) {
     offProviderSub();
     offProviderSub = null;
+  }
+  if (offLangSub) {
+    offLangSub();
+    offLangSub = null;
   }
   if (timer) {
     clearInterval(timer);

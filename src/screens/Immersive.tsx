@@ -6,7 +6,7 @@ import { FaHeart, FaPause, FaPlay, FaStepForward, FaTrash } from "react-icons/fa
 
 import { RadioKind, api, errorText } from "../api";
 import { guard, reportError } from "../errors";
-import { t } from "../i18n";
+import { t, useLang } from "../i18n";
 import { nextTrack, togglePlay, usePlayer } from "../player/usePlayer";
 import { usePlaybackShortcuts } from "../ui/AppShell";
 import { CoverArt } from "../ui/CoverArt";
@@ -24,6 +24,7 @@ export function openRadioPage(kind: RadioKind, title: string) {
 }
 
 export function RadioPage() {
+  useLang();
   const shortcuts = usePlaybackShortcuts();
   const { kind, title } = pending;
   const [failed, setFailed] = useState(false);
