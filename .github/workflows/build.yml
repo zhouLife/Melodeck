@@ -52,9 +52,19 @@ jobs:
           path: Melodeck.full.zip
           if-no-files-found: error
 
-      - name: Publish GitHub Release
+      - name: Publish Version Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: Melodeck.full.zip
           generate_release_notes: true
+
+      - name: Update Rolling Release (main)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: Melodeck Rolling Build (main)
+          body: Automated self-contained Steam Deck package built from the latest main commit (${{ github.sha }}).
+          prerelease: true
+          files: Melodeck.full.zip
