@@ -13,6 +13,7 @@ import { openQueueOverlay } from "../overlays/QueueOverlay";
 import { setVolume, togglePlay, usePlayer } from "../player/usePlayer";
 import { CoverArt } from "./CoverArt";
 import { cancelInitialFocus, createPageFocusState, cyclePage, selectPage } from "./pageFocus";
+import { tapActivate } from "./tapActivate";
 import { theme } from "./theme";
 
 export type AppTab = {
@@ -318,7 +319,7 @@ function TabPill({
     <Focusable
       className="dm-interactive dm-pill"
       data-active={active ? "true" : "false"}
-      onActivate={onActivate}
+      {...tapActivate(onActivate)}
       {...(autoFocus ? ({ autoFocus: true } as object) : {})}
       style={{
         padding: compact ? "0.3rem 0.65rem" : "0.34rem 0.9rem",

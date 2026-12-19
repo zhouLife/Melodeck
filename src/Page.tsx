@@ -20,6 +20,7 @@ import { LANG_PREFS, langOptionLabel, setLangPref, t, useLang } from "./i18n";
 import { announceProvider, onProviderChanged } from "./providerChange";
 import { STYLE_PRESETS, resolveUiVars, useUiStyle } from "./ui/appearance";
 import { ThemeStyles } from "./ui/styles";
+import { tapActivate } from "./ui/tapActivate";
 import { PROVIDER_PALETTES, theme } from "./ui/theme";
 
 export const ROUTE = "/music";
@@ -143,10 +144,10 @@ export function Page() {
               </div>
               <Focusable
                 className="dm-interactive dm-chip"
-                onActivate={() => {
+                {...tapActivate(() => {
                   const idx = LANG_PREFS.indexOf(langPref);
                   setLangPref(LANG_PREFS[(idx + 1) % LANG_PREFS.length]);
-                }}
+                })}
                 {...{
                   onGamepadDirection: (evt: { detail?: { button?: number } }) => {
                     const b = evt?.detail?.button;
@@ -228,7 +229,7 @@ export function Page() {
                   key={item.id}
                   className="dm-interactive dm-card"
                   autoFocus={i === 0}
-                  onActivate={() => void quickPick(item.id)}
+                  {...tapActivate(() => void quickPick(item.id))}
                   style={{
                     padding: "0.9rem 0.9rem",
                     display: "flex",

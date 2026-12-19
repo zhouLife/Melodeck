@@ -136,6 +136,10 @@ export type Account = {
 /** callable RPC(前端 → bridge)。 */
 export const api = {
   scanLocalLibrary: callable<[roots: string[]], { tracks: Song[]; count: number }>("scan_local_library"),
+  getLocalCovers: callable<
+    [paths: string[]],
+    { covers: Record<string, string>; map: Record<string, string> }
+  >("get_local_covers"),
   setProvider: callable<[which: Provider], void>("set_provider"),
   getProvider: callable<[], ProviderState>("get_provider"),
   login: callable<[loginType: LoginType | null], void>("login"),

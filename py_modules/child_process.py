@@ -1,60 +1,99 @@
 """Child executable installation, environment and process primitives."""
 
 import asyncio
+import hashlib
 import os
+import shutil
 import decky
 from log import DEV, log, pump_stderr
 from session_env import audio_environment
 
 
 def BIN(name: str) -> str:
-    # 拼出插件 bin/ 下二进制的绝对路径,供 spawn 子进程用。
-    # 安装目录运行时才由 DECKY_PLUGIN_DIR 决定,不能写死。
-    # 二进制经 remote_binary(正式)或开发期侧载放入 bin/。
-    # 例:BIN("player") → .../Melodeck/bin/player
+    # Build absolute path to plugin bin/ executable; runtime dir is determined by Decky.
     return os.path.join(decky.DECKY_PLUGIN_DIR, "bin", name)
 
 
+def _file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_executable(src_path: str) -> str:
+    """Ensure binary has +x permission; stage to runtime dir if owned by root after ZIP install.
+
+    Decky Loader's `Install from ZIP` runs as root and extracts files with mode 0644 owned by
+    root:root. When the plugin runs as unprivileged user `deck`, chmod() fails with EPERM and
+    execve() fails with EACCES. Staging a copy into DECKY_PLUGIN_RUNTIME_DIR/bin (owned by the
+    plugin user) fixes launching reliably across upgrades.
+    """
+    try:
+        os.chmod(src_path, 0o755)
+    except OSError:
+        pass
+    if os.access(src_path, os.X_OK):
+        return src_path
+
+    runtime_dir = getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "") or getattr(
+        decky, "DECKY_PLUGIN_SETTINGS_DIR", ""
+    )
+    if not runtime_dir:
+        return src_path
+
+    stage_dir = os.path.join(runtime_dir, "bin")
+    staged = os.path.join(stage_dir, os.path.basename(src_path))
+    try:
+        os.makedirs(stage_dir, exist_ok=True)
+        src_size = os.path.getsize(src_path)
+        needs_copy = True
+        if os.path.isfile(staged) and os.path.getsize(staged) == src_size:
+            needs_copy = _file_sha256(staged) != _file_sha256(src_path)
+        if needs_copy:
+            tmp = staged + ".tmp"
+            shutil.copyfile(src_path, tmp)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, staged)
+        else:
+            os.chmod(staged, 0o755)
+        if os.access(staged, os.X_OK):
+            log("bridge", "own", "info", f"staged executable {os.path.basename(src_path)}")
+            return staged
+    except OSError as exc:
+        log("bridge", "own", "warn", f"stage executable failed: {exc}")
+    return src_path
+
+
 def _child_env() -> dict:
-    # 保留有效的用户音频会话,否则按实际有效 UID 查找;不假定 deck/1000。
+    # Keep valid audio runtime env, otherwise resolve effective user's PipeWire/Pulse session.
     env = audio_environment()
-    # provider 持久化自己的设备身份用(QQ 后端的伪造安卓机档案)。不持久化的话每次重启
-    # 都是一台新设备,同账号同 IP 冒出大量新设备正是风控特征,见 issue #44。
+    # Persist provider device profile under plugin settings directory.
     env["MELODECK_STATE_DIR"] = decky.DECKY_PLUGIN_SETTINGS_DIR
     if DEV:
-        env["MELODECK_DEBUG"] = "1"  # 子进程据此决定是否发 debug 日志(release 省 IPC)
-    # glibc 默认按线程数开 malloc arena(最多 8×核数),各自保留空闲内存不还系统;
-    # 两个子进程线程都很少,封顶 2 个 arena 能压住常驻内存随时间上涨。
+        env["MELODECK_DEBUG"] = "1"
+    # Cap glibc malloc arenas to limit resident memory growth in small worker processes.
     env["MALLOC_ARENA_MAX"] = "2"
     return env
 
 
 def stop_child(proc, hard: bool = False):
-    """停掉子进程,已经退出的也安全。
-
-    asyncio 的 Process.terminate() 对已退出的进程抛 ProcessLookupError。子进程自己崩了
-    (或被判死杀掉)之后再切 provider 就会撞上,异常从 set_provider 冒出去,此后再也切不动,
-    只能重启 Steam。真机复现过。
-    hard=True 用 SIGKILL:判死的进程可能正卡在不响应的状态,别指望它体面退出。
-    """
+    """Stop subprocess safely even if it has already exited."""
     if proc is None:
         return
     try:
         proc.kill() if hard else proc.terminate()
     except ProcessLookupError:
-        pass  # 已经没了 —— 正是想要的结果
+        pass
 
 
 async def spawn(source: str, *args: str) -> asyncio.subprocess.Process:
     log("bridge", "own", "info", "spawning player" if source == "player" else "spawning provider")
-    # ponytail: full-zip 装机经 Decky extractall 落地会丢执行位;spawn 前补 +x 兜底。
-    # 幂等(remote_binary/侧载本就 +x),best-effort 不阻断 spawn。
-    try:
-        os.chmod(args[0], 0o755)
-    except OSError:
-        pass
+    exe = ensure_executable(args[0]) if args else ""
+    spawn_args = (exe, *args[1:]) if args else args
     proc = await asyncio.create_subprocess_exec(
-        *args,
+        *spawn_args,
         env=_child_env(),
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,

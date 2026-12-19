@@ -1,21 +1,48 @@
-"""Local audio library scanner with pure-Python tag, cover art, duration, and .lrc lyric support."""
+"""Local audio library scanner with pure-Python tag, large cover art, duration, and .lrc support.
+
+Design goals:
+- Fast initial scan: `_scan` passes `include_cover=False` and emits tiny `local-cover:<path>`
+  tokens instead of embedding megabytes of base64 images. That keeps `scan_local_library` fast on
+  large NAS libraries and ensures `play_queue` never hits Decky's 1 MB Frontend->Backend RPC limit.
+- High cover hit rate: `get_local_covers` extracts embedded covers up to 15 MB on demand (with
+  SHA-1 deduplication and LRU caching), handles ID3v2.2/2.3/2.4 (including unsynchronisation,
+  data-length indicators, and malformed v2.4 sizes), FLAC with prepended ID3v2 tags, MP4/M4A
+  `covr`, multi-page OGG/Opus `METADATA_BLOCK_PICTURE`, WAV `ID3 ` chunks, and case-insensitive
+  external cover files (`<stem>.*`, `Cover.jpg`, `Artwork/`, single-image album folders).
+"""
 
 import asyncio
 import base64
+from collections import OrderedDict
+import hashlib
 import os
+from pathlib import Path
 import re
 import struct
-from pathlib import Path
+import threading
 
-SUPPORTED = {".mp3", ".flac", ".ogg", ".m4a", ".mp4", ".wav"}
-COVER_FILENAMES = ("cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png", "front.jpg", "front.png")
+SUPPORTED = {".mp3", ".flac", ".wav", ".m4a", ".mp4", ".aac", ".ogg", ".oga"}
+LOCAL_COVER_PREFIX = "local-cover:"
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+STANDARD_COVER_STEMS = {"cover", "folder", "front", "album", "artwork", "thumb"}
+ARTWORK_SUBDIRS = {"artwork", "covers"}
+
 MAX_ROOTS = 32
 MAX_TRACKS = 10000
 MAX_DEPTH = 32
-MAX_COVER_BYTES = 384 * 1024  # Cap inline data URI covers to keep Decky IPC snappy
-MAX_TAG_READ_BYTES = 2 * 1024 * 1024
+MAX_COVER_BYTES = 15 * 1024 * 1024
+MAX_TAG_READ_BYTES = 20 * 1024 * 1024
+MAX_COVER_BATCH = 24
 
 _LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]")
+_VALID_FRAME_ID_RE = re.compile(rb"^[A-Z0-9]{4}$")
+
+_CACHE_LOCK = threading.Lock()
+_PATH_HASH_CACHE: OrderedDict[str, str] = OrderedDict()
+_HASH_URI_CACHE: OrderedDict[str, str] = OrderedDict()
+_MAX_PATH_CACHE = 4096
+_MAX_URI_CACHE = 48
 
 
 def _detect_image_mime(raw: bytes) -> str | None:
@@ -27,13 +54,39 @@ def _detect_image_mime(raw: bytes) -> str | None:
         return "image/png"
     if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         return "image/webp"
+    if raw[:2] == b"BM":
+        return "image/bmp"
+    if raw[:4] == b"GIF8":
+        return "image/gif"
     return None
+
+
+def _find_image_magic(payload: bytes, limit: int = 256) -> int:
+    head = payload[:limit]
+    for sig in (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF8", b"BM"):
+        idx = head.find(sig)
+        if idx != -1:
+            return idx
+    riff = head.find(b"RIFF")
+    while riff != -1 and riff + 12 <= len(payload):
+        if payload[riff + 8 : riff + 12] == b"WEBP":
+            return riff
+        riff = head.find(b"RIFF", riff + 1)
+    return -1
 
 
 def _encode_cover(raw: bytes, mime: str | None = None) -> str:
     if not raw or len(raw) > MAX_COVER_BYTES:
         return ""
-    detected = _detect_image_mime(raw) or (mime if mime in ("image/jpeg", "image/png", "image/webp") else None)
+    detected = _detect_image_mime(raw)
+    if not detected and mime in (
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/bmp",
+        "image/gif",
+    ):
+        detected = mime
     if not detected:
         return ""
     return f"data:{detected};base64,{base64.b64encode(raw).decode('ascii')}"
@@ -44,13 +97,19 @@ def _decode_id3_text(data: bytes, encoding: int) -> str:
         return ""
     try:
         if encoding == 0:
-            return data.split(b"\x00", 1)[0].decode("latin-1", errors="replace").strip()
+            raw = data.split(b"\x00", 1)[0]
+            try:
+                return raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                pass
+            try:
+                return raw.decode("gb18030").strip()
+            except UnicodeDecodeError:
+                return raw.decode("latin-1", errors="replace").strip()
         if encoding == 1:
-            text = data.decode("utf-16", errors="replace")
-            return text.split("\x00", 1)[0].strip()
+            return data.decode("utf-16", errors="replace").split("\x00", 1)[0].strip()
         if encoding == 2:
-            text = data.decode("utf-16-be", errors="replace")
-            return text.split("\x00", 1)[0].strip()
+            return data.decode("utf-16-be", errors="replace").split("\x00", 1)[0].strip()
         if encoding == 3:
             return data.split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
     except Exception:
@@ -62,12 +121,228 @@ def _synchsafe_to_int(b: bytes) -> int:
     return ((b[0] & 0x7F) << 21) | ((b[1] & 0x7F) << 14) | ((b[2] & 0x7F) << 7) | (b[3] & 0x7F)
 
 
+def _deunsync(data: bytes) -> bytes:
+    return data.replace(b"\xff\x00", b"\xff")
+
+
+def _extract_apic_cover(payload: bytes, is_v22: bool = False) -> tuple[int, str]:
+    """Return (pic_type, encoded_data_uri) for an APIC (v2.3/v2.4) or PIC (v2.2) frame."""
+    if len(payload) < 6:
+        return (-1, "")
+    enc = payload[0]
+    if is_v22:
+        fmt = payload[1:4].decode("latin-1", errors="ignore").upper()
+        mime = (
+            "image/png"
+            if fmt == "PNG"
+            else "image/jpeg"
+            if fmt in ("JPG", "JPE")
+            else "image/gif"
+            if fmt == "GIF"
+            else ""
+        )
+        pic_type = payload[4]
+        desc_start = 5
+    else:
+        mime_end = payload.find(b"\x00", 1)
+        if mime_end == -1 or mime_end + 1 >= len(payload):
+            # Fallback to direct magic scan if frame header is slightly malformed
+            magic = _find_image_magic(payload)
+            return (0, _encode_cover(payload[magic:])) if magic != -1 else (-1, "")
+        mime = payload[1:mime_end].decode("latin-1", errors="ignore").strip().lower()
+        if mime == "image/jpg":
+            mime = "image/jpeg"
+        pic_type = payload[mime_end + 1]
+        desc_start = mime_end + 2
+
+    if enc in (1, 2):
+        # Scan UTF-16 null terminator aligned to 2 bytes
+        img_start = -1
+        p = desc_start
+        while p + 1 < len(payload):
+            if payload[p] == 0 and payload[p + 1] == 0:
+                img_start = p + 2
+                break
+            p += 2
+    else:
+        desc_end = payload.find(b"\x00", desc_start)
+        img_start = (desc_end + 1) if desc_end != -1 else -1
+
+    raw = payload[img_start:] if (0 <= img_start < len(payload)) else b""
+    if not _detect_image_mime(raw):
+        magic = _find_image_magic(payload, limit=256)
+        if magic != -1:
+            raw = payload[magic:]
+    encoded = _encode_cover(raw, mime or None)
+    return (pic_type, encoded) if encoded else (-1, "")
+
+
+def _parse_id3v2_bytes(
+    raw_tag: bytes, ver_major: int, tag_flags: int, meta: dict, include_cover: bool
+) -> None:
+    if not raw_tag:
+        return
+    if (tag_flags & 0x80) and ver_major in (2, 3):
+        raw_tag = _deunsync(raw_tag)
+
+    pos = 0
+    if (tag_flags & 0x40) and ver_major in (3, 4) and len(raw_tag) >= 4:
+        ext_size = (
+            _synchsafe_to_int(raw_tag[:4])
+            if ver_major == 4
+            else struct.unpack(">I", raw_tag[:4])[0]
+        )
+        pos = max(4, ext_size if ver_major == 4 else ext_size + 4)
+
+    fallback_artist = ""
+    best_pic_type = -1
+    best_cover = ""
+    total = len(raw_tag)
+
+    if ver_major == 2:
+        while pos + 6 <= total:
+            fid = raw_tag[pos : pos + 3]
+            if fid[0] == 0:
+                break
+            fsize = (raw_tag[pos + 3] << 16) | (raw_tag[pos + 4] << 8) | raw_tag[pos + 5]
+            pos += 6
+            if fsize <= 0 or pos + fsize > total:
+                break
+            payload = raw_tag[pos : pos + fsize]
+            pos += fsize
+            if fid == b"TT2" and len(payload) > 1 and not meta["name"]:
+                meta["name"] = _decode_id3_text(payload[1:], payload[0])
+            elif fid == b"TP1" and len(payload) > 1 and not meta["singer"]:
+                meta["singer"] = _decode_id3_text(payload[1:], payload[0])
+            elif fid == b"TP2" and len(payload) > 1 and not fallback_artist:
+                fallback_artist = _decode_id3_text(payload[1:], payload[0])
+            elif fid == b"TAL" and len(payload) > 1 and not meta["album"]:
+                meta["album"] = _decode_id3_text(payload[1:], payload[0])
+            elif fid == b"TLE" and len(payload) > 1 and meta["duration"] <= 0:
+                val = _decode_id3_text(payload[1:], payload[0])
+                if val.isdigit():
+                    meta["duration"] = int(round(int(val) / 1000))
+            elif fid == b"PIC" and include_cover and best_pic_type != 3:
+                pic_type, encoded = _extract_apic_cover(payload, is_v22=True)
+                if encoded and (not best_cover or pic_type == 3):
+                    best_pic_type, best_cover = pic_type, encoded
+    else:
+        while pos + 10 <= total:
+            fid = raw_tag[pos : pos + 4]
+            if fid[0] == 0:
+                break
+            size_bytes = raw_tag[pos + 4 : pos + 8]
+            frame_flag2 = raw_tag[pos + 9]
+            if ver_major == 4:
+                synch_size = _synchsafe_to_int(size_bytes)
+                raw_size = struct.unpack(">I", size_bytes)[0]
+                fsize = synch_size
+                if synch_size != raw_size:
+                    nxt_s = pos + 10 + synch_size
+                    nxt_r = pos + 10 + raw_size
+                    s_ok = nxt_s == total or (
+                        nxt_s + 4 <= total
+                        and (raw_tag[nxt_s] == 0 or _VALID_FRAME_ID_RE.match(raw_tag[nxt_s : nxt_s + 4]))
+                    )
+                    r_ok = nxt_r <= total and (
+                        nxt_r == total
+                        or (
+                            nxt_r + 4 <= total
+                            and (
+                                raw_tag[nxt_r] == 0
+                                or _VALID_FRAME_ID_RE.match(raw_tag[nxt_r : nxt_r + 4])
+                            )
+                        )
+                    )
+                    if not s_ok and r_ok:
+                        fsize = raw_size
+            else:
+                fsize = struct.unpack(">I", size_bytes)[0]
+
+            pos += 10
+            if fsize <= 0 or pos + fsize > total:
+                break
+            payload = raw_tag[pos : pos + fsize]
+            pos += fsize
+
+            # Skip unknown binary payloads when scanning without cover
+            if not include_cover and fid == b"APIC":
+                continue
+
+            if ver_major == 4:
+                if frame_flag2 & 0x02:
+                    payload = _deunsync(payload)
+                if frame_flag2 & 0x01:
+                    if len(payload) <= 4:
+                        continue
+                    payload = payload[4:]
+            elif tag_flags & 0x80:
+                # Some v2.3 writers unsynchronise per frame
+                pass
+
+            if fid == b"TIT2" and len(payload) > 1 and not meta["name"]:
+                meta["name"] = _decode_id3_text(payload[1:], payload[0])
+            elif fid == b"TPE1" and len(payload) > 1 and not meta["singer"]:
+                meta["singer"] = _decode_id3_text(payload[1:], payload[0])
+            elif fid == b"TPE2" and len(payload) > 1 and not fallback_artist:
+                fallback_artist = _decode_id3_text(payload[1:], payload[0])
+            elif fid == b"TALB" and len(payload) > 1 and not meta["album"]:
+                meta["album"] = _decode_id3_text(payload[1:], payload[0])
+            elif fid == b"TLEN" and len(payload) > 1 and meta["duration"] <= 0:
+                val = _decode_id3_text(payload[1:], payload[0])
+                if val.isdigit():
+                    meta["duration"] = int(round(int(val) / 1000))
+            elif fid == b"APIC" and include_cover and best_pic_type != 3:
+                pic_type, encoded = _extract_apic_cover(payload, is_v22=False)
+                if encoded and (not best_cover or pic_type == 3):
+                    best_pic_type, best_cover = pic_type, encoded
+
+    if not meta["singer"] and fallback_artist:
+        meta["singer"] = fallback_artist
+    if include_cover and best_cover and not meta["cover"]:
+        meta["cover"] = best_cover
+
+
+def _read_id3v2_from_stream(f, meta: dict, include_cover: bool) -> int:
+    """If stream starts with ID3v2, parse it and return audio start offset; otherwise 0."""
+    f.seek(0)
+    head = f.read(10)
+    if len(head) < 10 or head[:3] != b"ID3":
+        return 0
+    ver_major = head[3]
+    tag_flags = head[5]
+    tag_size = _synchsafe_to_int(head[6:10])
+    audio_start = 10 + tag_size + (10 if (tag_flags & 0x10) else 0)
+    if tag_size <= 0:
+        return audio_start
+    # During metadata-only scan, read up to 2 MB so large covers don't stall NAS scans;
+    # during cover fetch, read up to MAX_TAG_READ_BYTES (20 MB).
+    read_cap = MAX_TAG_READ_BYTES if include_cover else min(tag_size, 256 * 1024)
+    raw_tag = f.read(min(tag_size, read_cap))
+    _parse_id3v2_bytes(raw_tag, ver_major, tag_flags, meta, include_cover)
+    return audio_start
+
+
+def _read_id3v1_fallback(f, file_size: int, meta: dict) -> None:
+    if (meta["name"] and meta["singer"] and meta["album"]) or file_size < 128:
+        return
+    f.seek(file_size - 128)
+    v1 = f.read(128)
+    if len(v1) == 128 and v1[:3] == b"TAG":
+        if not meta["name"]:
+            meta["name"] = v1[3:33].rstrip(b"\x00 ").decode("gb18030", errors="replace").strip()
+        if not meta["singer"]:
+            meta["singer"] = v1[33:63].rstrip(b"\x00 ").decode("gb18030", errors="replace").strip()
+        if not meta["album"]:
+            meta["album"] = v1[63:93].rstrip(b"\x00 ").decode("gb18030", errors="replace").strip()
+
+
 _MP3_BITRATES_V1_L3 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
 _MP3_BITRATES_V2_L3 = (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
 _MP3_SAMPLERATES = {
-    3: (44100, 48000, 32000),  # MPEG 1
-    2: (22050, 24000, 16000),  # MPEG 2
-    0: (11025, 12000, 8000),   # MPEG 2.5
+    3: (44100, 48000, 32000),
+    2: (22050, 24000, 16000),
+    0: (11025, 12000, 8000),
 }
 
 
@@ -87,17 +362,22 @@ def _estimate_mp3_duration(f, audio_start: int, file_size: int) -> int:
                 if ver in _MP3_SAMPLERATES and layer == 1 and 0 < br_idx < 15 and sr_idx < 3:
                     sr = _MP3_SAMPLERATES[ver][sr_idx]
                     spf = 1152 if ver == 3 else 576
-                    # Check Xing / Info VBR header for exact frame count
                     channel_mode = (hdr >> 6) & 0x3
-                    side_len = (17 if channel_mode == 3 else 32) if ver == 3 else (9 if channel_mode == 3 else 17)
+                    side_len = (
+                        (17 if channel_mode == 3 else 32)
+                        if ver == 3
+                        else (9 if channel_mode == 3 else 17)
+                    )
                     xing_pos = idx + 4 + side_len
-                    if xing_pos + 12 <= len(chunk) and chunk[xing_pos : xing_pos + 4] in (b"Xing", b"Info"):
+                    if xing_pos + 12 <= len(chunk) and chunk[xing_pos : xing_pos + 4] in (
+                        b"Xing",
+                        b"Info",
+                    ):
                         flags = struct.unpack(">I", chunk[xing_pos + 4 : xing_pos + 8])[0]
                         if flags & 0x1:
                             frames = struct.unpack(">I", chunk[xing_pos + 8 : xing_pos + 12])[0]
                             if frames > 0 and sr > 0:
                                 return int(round(frames * spf / sr))
-                    # Fallback to CBR bitrate estimation
                     br_kbps = (_MP3_BITRATES_V1_L3 if ver == 3 else _MP3_BITRATES_V2_L3)[br_idx]
                     audio_bytes = max(0, file_size - (audio_start + idx))
                     if br_kbps > 0:
@@ -108,76 +388,13 @@ def _estimate_mp3_duration(f, audio_start: int, file_size: int) -> int:
     return 0
 
 
-def _parse_mp3(path: Path) -> dict:
+def _parse_mp3(path: Path, include_cover: bool = True) -> dict:
     meta = {"name": "", "singer": "", "album": "", "duration": 0, "cover": ""}
     try:
         file_size = path.stat().st_size
         with open(path, "rb") as f:
-            head = f.read(10)
-            audio_start = 0
-            if len(head) == 10 and head[:3] == b"ID3":
-                ver_major = head[3]
-                flags = head[5]
-                tag_size = _synchsafe_to_int(head[6:10])
-                audio_start = 10 + tag_size + (10 if (flags & 0x10) else 0)
-                raw_tag = f.read(min(tag_size, MAX_TAG_READ_BYTES))
-                pos = 0
-                if flags & 0x40 and len(raw_tag) >= 4:
-                    ext_size = _synchsafe_to_int(raw_tag[:4]) if ver_major == 4 else struct.unpack(">I", raw_tag[:4])[0]
-                    pos = max(4, ext_size)
-                while pos + 10 <= len(raw_tag):
-                    fid = raw_tag[pos : pos + 4]
-                    if fid[0] == 0:
-                        break
-                    fsize = (
-                        _synchsafe_to_int(raw_tag[pos + 4 : pos + 8])
-                        if ver_major == 4
-                        else struct.unpack(">I", raw_tag[pos + 4 : pos + 8])[0]
-                    )
-                    pos += 10
-                    if fsize <= 0 or pos + fsize > len(raw_tag):
-                        break
-                    payload = raw_tag[pos : pos + fsize]
-                    pos += fsize
-                    if fid == b"TIT2" and len(payload) > 1:
-                        meta["name"] = _decode_id3_text(payload[1:], payload[0])
-                    elif fid == b"TPE1" and len(payload) > 1:
-                        meta["singer"] = _decode_id3_text(payload[1:], payload[0])
-                    elif fid == b"TALB" and len(payload) > 1:
-                        meta["album"] = _decode_id3_text(payload[1:], payload[0])
-                    elif fid == b"TLEN" and len(payload) > 1:
-                        val = _decode_id3_text(payload[1:], payload[0])
-                        if val.isdigit():
-                            meta["duration"] = int(round(int(val) / 1000))
-                    elif fid == b"APIC" and not meta["cover"] and len(payload) > 4:
-                        enc = payload[0]
-                        mime_end = payload.find(b"\x00", 1)
-                        if mime_end != -1:
-                            mime = payload[1:mime_end].decode("latin-1", errors="ignore").lower()
-                            desc_start = mime_end + 2  # skip null + picture type byte
-                            if enc in (1, 2):
-                                desc_end = payload.find(b"\x00\x00", desc_start)
-                                img_start = (desc_end + 2) if desc_end != -1 else -1
-                                if img_start != -1 and img_start < len(payload) and payload[img_start] == 0:
-                                    img_start += 1
-                            else:
-                                desc_end = payload.find(b"\x00", desc_start)
-                                img_start = (desc_end + 1) if desc_end != -1 else -1
-                            if img_start != -1 and img_start < len(payload):
-                                meta["cover"] = _encode_cover(payload[img_start:], mime)
-
-            # ID3v1 fallback for missing text fields
-            if (not meta["name"] or not meta["singer"] or not meta["album"]) and file_size >= 128:
-                f.seek(file_size - 128)
-                v1 = f.read(128)
-                if len(v1) == 128 and v1[:3] == b"TAG":
-                    if not meta["name"]:
-                        meta["name"] = v1[3:33].rstrip(b"\x00 ").decode("gb18030", errors="replace").strip()
-                    if not meta["singer"]:
-                        meta["singer"] = v1[33:63].rstrip(b"\x00 ").decode("gb18030", errors="replace").strip()
-                    if not meta["album"]:
-                        meta["album"] = v1[63:93].rstrip(b"\x00 ").decode("gb18030", errors="replace").strip()
-
+            audio_start = _read_id3v2_from_stream(f, meta, include_cover)
+            _read_id3v1_fallback(f, file_size, meta)
             if meta["duration"] <= 0:
                 meta["duration"] = _estimate_mp3_duration(f, audio_start, file_size)
     except Exception:
@@ -185,7 +402,19 @@ def _parse_mp3(path: Path) -> dict:
     return meta
 
 
-def _parse_vorbis_comment_block(data: bytes, meta: dict):
+def _parse_aac(path: Path, include_cover: bool = True) -> dict:
+    meta = {"name": "", "singer": "", "album": "", "duration": 0, "cover": ""}
+    try:
+        file_size = path.stat().st_size
+        with open(path, "rb") as f:
+            _read_id3v2_from_stream(f, meta, include_cover)
+            _read_id3v1_fallback(f, file_size, meta)
+    except Exception:
+        pass
+    return meta
+
+
+def _parse_vorbis_comment_block(data: bytes, meta: dict, include_cover: bool = True) -> None:
     pos = 0
     if len(data) < 8:
         return
@@ -195,7 +424,8 @@ def _parse_vorbis_comment_block(data: bytes, meta: dict):
         return
     count = struct.unpack("<I", data[pos : pos + 4])[0]
     pos += 4
-    for _ in range(min(count, 256)):
+    fallback_artist = ""
+    for _ in range(min(count, 512)):
         if pos + 4 > len(data):
             break
         entry_len = struct.unpack("<I", data[pos : pos + 4])[0]
@@ -208,22 +438,27 @@ def _parse_vorbis_comment_block(data: bytes, meta: dict):
         if eq <= 0:
             continue
         key = entry[:eq].decode("ascii", errors="ignore").upper()
-        if key == "METADATA_BLOCK_PICTURE" and not meta["cover"]:
-            try:
-                pic_bytes = base64.b64decode(entry[eq + 1 :])
-                meta["cover"] = _parse_flac_picture(pic_bytes)
-            except Exception:
-                pass
+        if key == "METADATA_BLOCK_PICTURE":
+            if include_cover and not meta["cover"]:
+                try:
+                    pic_bytes = base64.b64decode(entry[eq + 1 :])
+                    meta["cover"] = _parse_flac_picture(pic_bytes)
+                except Exception:
+                    pass
             continue
         val = entry[eq + 1 :].decode("utf-8", errors="replace").strip()
         if not val:
             continue
         if key == "TITLE" and not meta["name"]:
             meta["name"] = val
-        elif key in ("ARTIST", "ALBUMARTIST") and not meta["singer"]:
+        elif key == "ARTIST" and not meta["singer"]:
             meta["singer"] = val
+        elif key == "ALBUMARTIST" and not fallback_artist:
+            fallback_artist = val
         elif key == "ALBUM" and not meta["album"]:
             meta["album"] = val
+    if not meta["singer"] and fallback_artist:
+        meta["singer"] = fallback_artist
 
 
 def _parse_flac_picture(data: bytes) -> str:
@@ -233,6 +468,8 @@ def _parse_flac_picture(data: bytes) -> str:
             return ""
         mime_len = struct.unpack(">I", data[pos : pos + 4])[0]
         pos += 4
+        if pos + mime_len > len(data):
+            return ""
         mime = data[pos : pos + mime_len].decode("latin-1", errors="ignore").lower()
         pos += mime_len
         if pos + 4 > len(data):
@@ -250,12 +487,25 @@ def _parse_flac_picture(data: bytes) -> str:
         return ""
 
 
-def _parse_flac(path: Path) -> dict:
+def _parse_flac(path: Path, include_cover: bool = True) -> dict:
     meta = {"name": "", "singer": "", "album": "", "duration": 0, "cover": ""}
     try:
         with open(path, "rb") as f:
-            if f.read(4) != b"fLaC":
+            magic = f.read(4)
+            if magic[:3] == b"ID3":
+                # Handle non-standard FLAC files with a prepended ID3v2 tag
+                audio_start = _read_id3v2_from_stream(f, meta, include_cover)
+                f.seek(audio_start)
+                probe = f.read(4096)
+                flac_idx = probe.find(b"fLaC")
+                if flac_idx == -1:
+                    return meta
+                f.seek(audio_start + flac_idx + 4)
+            elif magic != b"fLaC":
                 return meta
+
+            best_pic_type = -1
+            best_cover = ""
             while True:
                 hdr = f.read(4)
                 if len(hdr) < 4:
@@ -266,25 +516,38 @@ def _parse_flac(path: Path) -> dict:
                 if block_type == 0 and length >= 18:  # STREAMINFO
                     data = f.read(length)
                     if len(data) >= 18:
-                        val = struct.unpack(">Q", b"\x00\x00" + data[10:18])[0]
+                        val = int.from_bytes(data[10:18], "big")
                         sample_rate = (val >> 44) & 0xFFFFF
                         total_samples = val & 0xFFFFFFFFF
                         if sample_rate > 0 and total_samples > 0:
                             meta["duration"] = int(round(total_samples / sample_rate))
                 elif block_type == 4 and length <= MAX_TAG_READ_BYTES:  # VORBIS_COMMENT
-                    _parse_vorbis_comment_block(f.read(length), meta)
-                elif block_type == 6 and not meta["cover"] and length <= MAX_COVER_BYTES + 2048:  # PICTURE
-                    meta["cover"] = _parse_flac_picture(f.read(length))
+                    _parse_vorbis_comment_block(f.read(length), meta, include_cover=include_cover)
+                elif (
+                    block_type == 6
+                    and include_cover
+                    and best_pic_type != 3
+                    and length <= MAX_COVER_BYTES + 4096
+                ):  # PICTURE
+                    pic_data = f.read(length)
+                    pic_type = struct.unpack(">I", pic_data[:4])[0] if len(pic_data) >= 4 else 0
+                    encoded = _parse_flac_picture(pic_data)
+                    if encoded and (not best_cover or pic_type == 3):
+                        best_pic_type, best_cover = pic_type, encoded
                 else:
                     f.seek(length, os.SEEK_CUR)
                 if is_last:
                     break
+            if include_cover and best_cover and not meta["cover"]:
+                meta["cover"] = best_cover
     except Exception:
         pass
     return meta
 
 
-def _parse_mp4_atoms(f, start: int, end: int, meta: dict, depth: int = 0):
+def _parse_mp4_atoms(
+    f, start: int, end: int, meta: dict, include_cover: bool, depth: int = 0
+) -> None:
     if depth > 8:
         return
     pos = start
@@ -323,61 +586,106 @@ def _parse_mp4_atoms(f, start: int, end: int, meta: dict, depth: int = 0):
                 if ts > 0:
                     meta["duration"] = int(round(dur / ts))
         elif atom == b"meta":
-            _parse_mp4_atoms(f, body_start + 4, body_end, meta, depth + 1)
+            _parse_mp4_atoms(f, body_start + 4, body_end, meta, include_cover, depth + 1)
         elif atom in containers:
-            _parse_mp4_atoms(f, body_start, body_end, meta, depth + 1)
-        elif atom in (b"\xa9nam", b"\xa9ART", b"\xa9alb", b"covr"):
+            _parse_mp4_atoms(f, body_start, body_end, meta, include_cover, depth + 1)
+        elif atom == b"covr":
+            if include_cover and not meta["cover"]:
+                f.seek(body_start)
+                sub_size = min(body_end - body_start, MAX_COVER_BYTES + 1024)
+                sub = f.read(sub_size)
+                if len(sub) >= 16 and sub[4:8] == b"data":
+                    d_size = struct.unpack(">I", sub[:4])[0]
+                    d_type = struct.unpack(">I", sub[8:12])[0]
+                    payload = sub[16 : min(len(sub), d_size)]
+                    mime = (
+                        "image/png"
+                        if d_type == 14
+                        else "image/bmp"
+                        if d_type == 27
+                        else "image/jpeg"
+                    )
+                    meta["cover"] = _encode_cover(payload, mime)
+        elif atom in (b"\xa9nam", b"\xa9ART", b"aART", b"\xa9alb"):
             f.seek(body_start)
-            # Expect child 'data' atom
-            sub_size = min(body_end - body_start, MAX_COVER_BYTES + 256)
-            sub = f.read(sub_size)
+            sub = f.read(min(body_end - body_start, 8192))
             if len(sub) >= 16 and sub[4:8] == b"data":
                 d_size = struct.unpack(">I", sub[:4])[0]
-                d_type = struct.unpack(">I", sub[8:12])[0]
-                payload = sub[16 : min(len(sub), d_size)]
-                if atom == b"covr" and not meta["cover"]:
-                    mime = "image/png" if d_type == 14 else "image/jpeg"
-                    meta["cover"] = _encode_cover(payload, mime)
-                else:
-                    text = payload.decode("utf-8", errors="replace").strip()
+                text = sub[16 : min(len(sub), d_size)].decode("utf-8", errors="replace").strip()
+                if text:
                     if atom == b"\xa9nam" and not meta["name"]:
                         meta["name"] = text
                     elif atom == b"\xa9ART" and not meta["singer"]:
+                        meta["singer"] = text
+                    elif atom == b"aART" and not meta["singer"]:
                         meta["singer"] = text
                     elif atom == b"\xa9alb" and not meta["album"]:
                         meta["album"] = text
         pos = body_end
 
 
-def _parse_mp4(path: Path) -> dict:
+def _parse_mp4(path: Path, include_cover: bool = True) -> dict:
     meta = {"name": "", "singer": "", "album": "", "duration": 0, "cover": ""}
     try:
         file_size = path.stat().st_size
         with open(path, "rb") as f:
-            _parse_mp4_atoms(f, 0, file_size, meta)
+            _parse_mp4_atoms(f, 0, file_size, meta, include_cover=include_cover)
     except Exception:
         pass
     return meta
 
 
-def _parse_ogg(path: Path) -> dict:
+def _iter_ogg_packets(f, max_bytes: int, max_packets: int = 3):
+    """Yield complete Ogg logical bitstream packets across page boundaries (stripping OggS headers)."""
+    f.seek(0)
+    packet_buf = bytearray()
+    total_read = 0
+    yielded = 0
+    while total_read < max_bytes and yielded < max_packets:
+        hdr = f.read(27)
+        if len(hdr) < 27 or hdr[:4] != b"OggS":
+            break
+        n_segs = hdr[26]
+        lacing = f.read(n_segs)
+        if len(lacing) < n_segs:
+            break
+        page_body_size = sum(lacing)
+        if total_read + page_body_size > max_bytes:
+            break
+        body = f.read(page_body_size)
+        if len(body) < page_body_size:
+            break
+        total_read += 27 + n_segs + page_body_size
+        offset = 0
+        for seg_len in lacing:
+            packet_buf.extend(body[offset : offset + seg_len])
+            offset += seg_len
+            if seg_len < 255:
+                yield bytes(packet_buf)
+                packet_buf.clear()
+                yielded += 1
+                if yielded >= max_packets:
+                    return
+
+
+def _parse_ogg(path: Path, include_cover: bool = True) -> dict:
     meta = {"name": "", "singer": "", "album": "", "duration": 0, "cover": ""}
     try:
         file_size = path.stat().st_size
         sample_rate = 0
+        max_bytes = MAX_TAG_READ_BYTES if include_cover else min(file_size, 65536)
         with open(path, "rb") as f:
-            head = f.read(min(file_size, 65536))
-            v_idx = head.find(b"\x01vorbis")
-            if v_idx != -1 and v_idx + 16 <= len(head):
-                sample_rate = struct.unpack("<I", head[v_idx + 12 : v_idx + 16])[0]
-            c_idx = head.find(b"\x03vorbis")
-            if c_idx != -1:
-                _parse_vorbis_comment_block(head[c_idx + 7 :], meta)
-            elif head.find(b"OpusHead") != -1:
-                sample_rate = 48000
-                t_idx = head.find(b"OpusTags")
-                if t_idx != -1:
-                    _parse_vorbis_comment_block(head[t_idx + 8 :], meta)
+            for pkt in _iter_ogg_packets(f, max_bytes, max_packets=3):
+                if pkt.startswith(b"\x01vorbis") and len(pkt) >= 16:
+                    sample_rate = struct.unpack("<I", pkt[12:16])[0]
+                elif pkt.startswith(b"\x03vorbis"):
+                    _parse_vorbis_comment_block(pkt[7:], meta, include_cover=include_cover)
+                    break
+                elif pkt.startswith(b"OpusHead"):
+                    sample_rate = 48000
+                elif pkt.startswith(b"OpusTags"):
+                    _parse_vorbis_comment_block(pkt[8:], meta, include_cover=include_cover)
+                    break
             if sample_rate > 0:
                 tail_start = max(0, file_size - 65536)
                 f.seek(tail_start)
@@ -392,7 +700,7 @@ def _parse_ogg(path: Path) -> dict:
     return meta
 
 
-def _parse_wav(path: Path) -> dict:
+def _parse_wav(path: Path, include_cover: bool = True) -> dict:
     meta = {"name": "", "singer": "", "album": "", "duration": 0, "cover": ""}
     try:
         with open(path, "rb") as f:
@@ -417,9 +725,17 @@ def _parse_wav(path: Path) -> dict:
                     if payload[:4] == b"INFO":
                         p = 4
                         while p + 8 <= len(payload):
-                            ik, ilen = payload[p : p + 4], struct.unpack("<I", payload[p + 4 : p + 8])[0]
+                            ik, ilen = (
+                                payload[p : p + 4],
+                                struct.unpack("<I", payload[p + 4 : p + 8])[0],
+                            )
                             p += 8
-                            val = payload[p : p + ilen].rstrip(b"\x00 ").decode("utf-8", errors="replace").strip()
+                            val = (
+                                payload[p : p + ilen]
+                                .rstrip(b"\x00 ")
+                                .decode("utf-8", errors="replace")
+                                .strip()
+                            )
                             p += ilen + (ilen & 1)
                             if ik == b"INAM" and not meta["name"]:
                                 meta["name"] = val
@@ -427,6 +743,13 @@ def _parse_wav(path: Path) -> dict:
                                 meta["singer"] = val
                             elif ik == b"IPRD" and not meta["album"]:
                                 meta["album"] = val
+                elif cid in (b"ID3 ", b"id3 ") and csize >= 10:
+                    cap = MAX_TAG_READ_BYTES if include_cover else min(csize, 256 * 1024)
+                    chunk = f.read(min(csize, cap))
+                    if csize > len(chunk):
+                        f.seek(csize - len(chunk), os.SEEK_CUR)
+                    if chunk[:3] == b"ID3" and len(chunk) >= 10:
+                        _parse_id3v2_bytes(chunk[10:], chunk[3], chunk[5], meta, include_cover)
                 else:
                     f.seek(csize, os.SEEK_CUR)
                 if csize & 1:
@@ -438,39 +761,171 @@ def _parse_wav(path: Path) -> dict:
     return meta
 
 
-def read_audio_metadata(path: Path) -> dict:
-    """Read title, artist, album, duration (seconds), and inline cover art without third-party libs."""
+def read_audio_metadata(path: Path, include_cover: bool = True) -> dict:
+    """Read title, artist, album, duration (seconds), and optional inline cover art."""
     ext = path.suffix.lower()
     if ext == ".mp3":
-        return _parse_mp3(path)
+        return _parse_mp3(path, include_cover=include_cover)
     if ext == ".flac":
-        return _parse_flac(path)
+        return _parse_flac(path, include_cover=include_cover)
     if ext in (".m4a", ".mp4"):
-        return _parse_mp4(path)
-    if ext == ".ogg":
-        return _parse_ogg(path)
+        return _parse_mp4(path, include_cover=include_cover)
+    if ext == ".aac":
+        return _parse_aac(path, include_cover=include_cover)
+    if ext in (".ogg", ".oga"):
+        return _parse_ogg(path, include_cover=include_cover)
     if ext == ".wav":
-        return _parse_wav(path)
+        return _parse_wav(path, include_cover=include_cover)
     return {"name": "", "singer": "", "album": "", "duration": 0, "cover": ""}
 
 
-def _folder_cover(folder: Path, cache: dict[Path, str]) -> str:
-    if folder in cache:
-        return cache[folder]
-    cover = ""
+def _read_image_file(path: Path) -> str:
     try:
-        for name in COVER_FILENAMES:
-            candidate = folder / name
-            if candidate.is_file() and not candidate.is_symlink():
-                size = candidate.stat().st_size
-                if 0 < size <= MAX_COVER_BYTES:
-                    cover = _encode_cover(candidate.read_bytes())
-                    if cover:
-                        break
+        size = path.stat().st_size
+        if 0 < size <= MAX_COVER_BYTES:
+            return _encode_cover(path.read_bytes())
     except OSError:
-        cover = ""
-    cache[folder] = cover
-    return cover
+        pass
+    return ""
+
+
+def _find_external_cover(audio_path: Path) -> str:
+    """Case-insensitive sibling cover lookup matching real-world music library layouts."""
+    folder = audio_path.parent
+    stem_lower = audio_path.stem.casefold()
+    try:
+        images: list[tuple[str, str, int, Path]] = []
+        artwork_dirs: list[Path] = []
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_symlink():
+                        continue
+                    name_cf = entry.name.casefold()
+                    if entry.is_dir(follow_symlinks=False):
+                        if name_cf in ARTWORK_SUBDIRS:
+                            artwork_dirs.append(Path(entry.path))
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    p = Path(entry.path)
+                    ext = p.suffix.lower()
+                    if ext in IMAGE_EXTS:
+                        size = entry.stat(follow_symlinks=False).st_size
+                        if 0 < size <= MAX_COVER_BYTES:
+                            images.append((p.stem.casefold(), name_cf, size, p))
+                except OSError:
+                    continue
+
+        # 1. Exact same stem (<song>.jpg/.png/...)
+        for img_stem, _, _, p in images:
+            if img_stem == stem_lower:
+                encoded = _read_image_file(p)
+                if encoded:
+                    return encoded
+
+        # 2. Standard folder cover names (case-insensitive)
+        for img_stem, _, _, p in images:
+            if img_stem in STANDARD_COVER_STEMS or img_stem.startswith("albumart"):
+                encoded = _read_image_file(p)
+                if encoded:
+                    return encoded
+
+        # 3. Artwork/ or Covers/ subdirectory
+        for sub in artwork_dirs:
+            try:
+                with os.scandir(sub) as sub_entries:
+                    for entry in sub_entries:
+                        if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                            continue
+                        p = Path(entry.path)
+                        if p.suffix.lower() in IMAGE_EXTS and p.stem.casefold() in STANDARD_COVER_STEMS:
+                            encoded = _read_image_file(p)
+                            if encoded:
+                                return encoded
+            except OSError:
+                continue
+
+        # 4. Small album folder with 1-3 image files: pick the largest image
+        if 1 <= len(images) <= 3:
+            images.sort(key=lambda item: item[2], reverse=True)
+            encoded = _read_image_file(images[0][3])
+            if encoded:
+                return encoded
+    except OSError:
+        pass
+    return ""
+
+
+def _cache_get_path(path: str) -> tuple[bool, str]:
+    with _CACHE_LOCK:
+        if path in _PATH_HASH_CACHE:
+            _PATH_HASH_CACHE.move_to_end(path)
+            return True, _PATH_HASH_CACHE[path]
+        return False, ""
+
+
+def _cache_get_uri(h: str) -> str | None:
+    with _CACHE_LOCK:
+        if h in _HASH_URI_CACHE:
+            _HASH_URI_CACHE.move_to_end(h)
+            return _HASH_URI_CACHE[h]
+        return None
+
+
+def _cache_put(path: str, uri: str) -> str:
+    h = hashlib.sha1(uri.encode("ascii")).hexdigest()[:16] if uri else ""
+    with _CACHE_LOCK:
+        _PATH_HASH_CACHE[path] = h
+        _PATH_HASH_CACHE.move_to_end(path)
+        while len(_PATH_HASH_CACHE) > _MAX_PATH_CACHE:
+            _PATH_HASH_CACHE.popitem(last=False)
+        if h:
+            _HASH_URI_CACHE[h] = uri
+            _HASH_URI_CACHE.move_to_end(h)
+            while len(_HASH_URI_CACHE) > _MAX_URI_CACHE:
+                _HASH_URI_CACHE.popitem(last=False)
+    return h
+
+
+def _get_local_covers_sync(paths: list[str]) -> dict:
+    covers: dict[str, str] = {}
+    mapping: dict[str, str] = {}
+    for raw_path in paths[:MAX_COVER_BATCH]:
+        if not isinstance(raw_path, str) or not raw_path:
+            continue
+        hit, h = _cache_get_path(raw_path)
+        if hit:
+            if not h:
+                mapping[raw_path] = ""
+                continue
+            cached_uri = _cache_get_uri(h)
+            if cached_uri is not None:
+                mapping[raw_path] = h
+                covers[h] = cached_uri
+                continue
+
+        p = Path(raw_path)
+        uri = ""
+        try:
+            if p.is_file() and not p.is_symlink() and p.suffix.lower() in SUPPORTED:
+                meta = read_audio_metadata(p, include_cover=True)
+                uri = meta["cover"] or _find_external_cover(p)
+        except OSError:
+            uri = ""
+
+        h = _cache_put(raw_path, uri)
+        mapping[raw_path] = h
+        if h:
+            covers[h] = uri
+    return {"covers": covers, "map": mapping}
+
+
+async def get_local_covers(paths: list[str]) -> dict:
+    """Resolve and deduplicate local album artwork on demand for visible UI items."""
+    if not isinstance(paths, list):
+        return {"covers": {}, "map": {}}
+    return await asyncio.to_thread(_get_local_covers_sync, paths)
 
 
 def _parse_lrc_text(text: str) -> list[dict]:
@@ -494,7 +949,6 @@ def _parse_lrc_text(text: str) -> list[dict]:
                 ms = int(frac[:3])
             entries.append((mins * 60000 + secs * 1000 + ms, lyric_text))
     entries.sort(key=lambda item: item[0])
-    # Merge identical timestamps as original + translation
     merged: list[dict] = []
     for t_ms, line_text in entries:
         if merged and merged[-1]["t_ms"] == t_ms and not merged[-1].get("tr"):
@@ -515,7 +969,7 @@ def _read_local_lyric_sync(audio_path: str) -> dict:
         lrc_path = p.with_suffix(".lrc")
         if not lrc_path.is_file() or lrc_path.is_symlink():
             return {"word_by_word": False, "lines": []}
-        raw = lrc_path.read_bytes()[:256 * 1024]
+        raw = lrc_path.read_bytes()[: 256 * 1024]
         for enc in ("utf-8-sig", "utf-16", "gb18030", "latin-1"):
             try:
                 text = raw.decode(enc)
@@ -538,7 +992,6 @@ async def read_local_lyric(audio_path: str) -> dict:
 def _scan(roots: list[str]) -> list[dict]:
     tracks: list[dict] = []
     seen: set[str] = set()
-    folder_covers: dict[Path, str] = {}
     for raw_root in roots[:MAX_ROOTS]:
         root = Path(raw_root).expanduser()
         try:
@@ -560,25 +1013,29 @@ def _scan(roots: list[str]) -> list[dict]:
                                 continue
                             if entry.is_dir(follow_symlinks=False):
                                 pending.append((Path(entry.path), depth + 1))
-                            elif Path(entry.name).suffix.lower() in SUPPORTED and entry.is_file(follow_symlinks=False):
+                            elif (
+                                Path(entry.name).suffix.lower() in SUPPORTED
+                                and entry.is_file(follow_symlinks=False)
+                            ):
                                 resolved = Path(entry.path).resolve(strict=True)
                                 path = str(resolved)
                                 if path in seen:
                                     continue
                                 seen.add(path)
-                                meta = read_audio_metadata(resolved)
-                                cover = meta["cover"] or _folder_cover(resolved.parent, folder_covers)
-                                tracks.append({
-                                    "id": path,
-                                    "mid": path,
-                                    "name": meta["name"] or resolved.stem,
-                                    "singer": meta["singer"],
-                                    "album": meta["album"],
-                                    "duration": meta["duration"],
-                                    "cover": cover,
-                                    "vip": False,
-                                    "local_path": path,
-                                })
+                                meta = read_audio_metadata(resolved, include_cover=False)
+                                tracks.append(
+                                    {
+                                        "id": path,
+                                        "mid": path,
+                                        "name": meta["name"] or resolved.stem,
+                                        "singer": meta["singer"],
+                                        "album": meta["album"],
+                                        "duration": meta["duration"],
+                                        "cover": f"{LOCAL_COVER_PREFIX}{path}",
+                                        "vip": False,
+                                        "local_path": path,
+                                    }
+                                )
                         except (OSError, RuntimeError):
                             continue
             except OSError:

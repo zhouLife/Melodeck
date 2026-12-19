@@ -4,6 +4,7 @@ import { Focusable, GamepadButton } from "@decky/ui";
 import { ReactNode } from "react";
 
 import { Chip, useTabCycle } from "./AppShell";
+import { tapActivate } from "./tapActivate";
 import { theme } from "./theme";
 
 export type SecTab = { id: string; title: string; count?: number; content: ReactNode };
@@ -91,7 +92,7 @@ function SecondaryTabPill({
     <Focusable
       className="dm-interactive dm-chip"
       data-active={active ? "true" : "false"}
-      onActivate={onActivate}
+      {...tapActivate(onActivate)}
       {...(autoFocus ? ({ autoFocus: true } as object) : {})}
       style={{
         padding: "0.3rem 0.9rem",

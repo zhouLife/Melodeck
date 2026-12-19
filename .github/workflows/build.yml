@@ -32,6 +32,11 @@ jobs:
       - name: Build Rust player and provider
         run: |
           bash scripts/build-rust.sh -p player -p provider
+          docker run --rm \
+            -v "$PWD/target/cargo-home:/.cargo" \
+            -v "$PWD:/src" -w /src \
+            melodeck-rust-builder \
+            cargo test --release --locked -p wire -p player
           sudo chown -R "$(id -u):$(id -g)" target
           python3 scripts/check-binaries.py target/release/player target/release/provider
 

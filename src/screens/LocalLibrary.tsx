@@ -14,6 +14,7 @@ import {
   FaFolderPlus,
   FaMusic,
   FaPlay,
+  FaQuestionCircle,
   FaSyncAlt,
   FaTimes,
   FaUser,
@@ -21,11 +22,13 @@ import {
 
 import { Album, Artist, Song, api } from "../api";
 import { t, useLang } from "../i18n";
+import { getLocalGuide } from "../locales/localGuide";
 import { playQueue } from "../player/usePlayer";
 import { usePageAutoFocus } from "../ui/AppShell";
 import { SONG_ROW_GAP, SONG_ROW_HEIGHT, SongRows, songListStyle } from "../ui/SongRow";
 import { WindowedList } from "../ui/Windowed";
 import { AlbumCard, ArtistCard, Grid } from "../ui/cards";
+import { tapActivate } from "../ui/tapActivate";
 import { theme } from "../ui/theme";
 
 const ROOTS_KEY = "melodeck-local-roots";
@@ -56,6 +59,7 @@ function folderLabel(path: string): string {
 
 export function LocalLibrary() {
   const { lang } = useLang();
+  const guide = getLocalGuide(lang);
   const initialFocus = usePageAutoFocus();
   const [roots, setRoots] = useState(loadRoots);
   const [songs, setSongs] = useState<Song[] | null>(() =>
@@ -64,6 +68,7 @@ export function LocalLibrary() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [notice, setNotice] = useState("");
+  const [showGuide, setShowGuide] = useState(false);
   const [mode, setMode] = useState<BrowseMode>("tracks");
   const [filterText, setFilterText] = useState("");
   const [selectedGroup, setSelectedGroup] = useState<{ kind: "album" | "artist"; name: string } | null>(
@@ -286,6 +291,23 @@ export function LocalLibrary() {
               <span>{t("playAll")}</span>
             </DialogButton>
           )}
+
+          <DialogButton
+            className="dm-interactive dm-btn-tonal"
+            onClick={() => setShowGuide((v) => !v)}
+            style={{
+              minWidth: 0,
+              width: "auto",
+              padding: "0.42rem 0.78rem",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "0.38rem",
+              fontSize: "0.82em",
+            }}
+          >
+            <FaQuestionCircle style={{ color: "var(--md-accent)" }} />
+            <span>{showGuide ? guide.hideLabel : guide.buttonLabel}</span>
+          </DialogButton>
         </Focusable>
 
         {/* View switcher pills (All / Albums / Artists) */}
@@ -301,10 +323,10 @@ export function LocalLibrary() {
               key={item.id}
               className="dm-interactive dm-chip"
               data-active={mode === item.id && !selectedGroup ? "true" : "false"}
-              onActivate={() => {
+              {...tapActivate(() => {
                 setSelectedGroup(null);
                 setMode(item.id);
-              }}
+              })}
               style={{
                 padding: "0.3rem 0.72rem",
                 fontSize: "0.82em",
@@ -337,7 +359,7 @@ export function LocalLibrary() {
             <Focusable
               key={root}
               className="dm-interactive dm-chip"
-              onActivate={() => removeRoot(root)}
+              {...tapActivate(() => removeRoot(root))}
               onSecondaryButton={() => removeRoot(root)}
               onSecondaryActionDescription={t("removeFolder")}
               style={{
@@ -369,6 +391,50 @@ export function LocalLibrary() {
               {filteredSongs.length} {t("localTrackCount")}
             </span>
           )}
+        </div>
+      )}
+
+      {showGuide && (
+        <div
+          style={{
+            padding: "0.8rem 0.95rem",
+            borderRadius: theme.radius,
+            background: theme.surface1,
+            border: `1px solid ${theme.outline}`,
+            display: "flex",
+            flexDirection: "column",
+            gap: "0.45rem",
+            flexShrink: 0,
+            maxHeight: "42%",
+            overflowY: "auto",
+            fontSize: "0.8em",
+            lineHeight: 1.48,
+          }}
+        >
+          <div style={{ color: theme.text, fontWeight: 700 }}>{guide.formatsTitle}</div>
+          <div style={{ color: "var(--md-accent)", fontWeight: 600 }}>{guide.formatsBody}</div>
+          <div style={{ color: theme.textDim }}>{guide.lyricsCoverHint}</div>
+          <div style={{ color: "#ffbf75" }}>{guide.encryptedHint}</div>
+          <div style={{ color: theme.text, fontWeight: 700, marginTop: "0.3rem" }}>
+            {guide.nasTitle}
+          </div>
+          {guide.nasSteps.map((step, idx) => (
+            <div
+              key={idx}
+              style={{
+                color: theme.textDim,
+                whiteSpace: "pre-wrap",
+                fontFamily: step.includes("sudo mount") ? "monospace" : undefined,
+                fontSize: step.includes("sudo mount") ? "0.9em" : undefined,
+                background: step.includes("sudo mount") ? theme.surface2 : undefined,
+                padding: step.includes("sudo mount") ? "0.38rem 0.55rem" : undefined,
+                borderRadius: step.includes("sudo mount") ? 8 : undefined,
+                wordBreak: "break-all",
+              }}
+            >
+              {step}
+            </div>
+          ))}
         </div>
       )}
 
@@ -418,35 +484,48 @@ export function LocalLibrary() {
         )
       )}
 
-      {/* Main Content Area */}
-      <div className="dm-scroll" style={{ ...songListStyle, overflowY: "auto" }}>
+      {/* Main Content Area (do not wrap WindowedList in a second overflowY:auto container) */}
+      <div
+        className={mode === "tracks" || selectedGroup ? undefined : "dm-scroll"}
+        style={{
+          ...songListStyle,
+          overflowY:
+            roots.length > 0 &&
+            songs !== null &&
+            songs.length > 0 &&
+            filteredSongs.length > 0 &&
+            (mode === "tracks" || !!selectedGroup)
+              ? "hidden"
+              : "auto",
+        }}
+      >
         {roots.length === 0 || songs === null ? (
           <div
             style={{
               margin: "auto",
-              maxWidth: 480,
+              maxWidth: 560,
               textAlign: "center",
-              padding: "1.5rem",
+              padding: "1.35rem 1.5rem",
               borderRadius: theme.radiusLg,
               background: theme.surface1,
               border: `1px solid ${theme.outline}`,
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
-              gap: "0.65rem",
+              gap: "0.55rem",
             }}
           >
             <div
               style={{
-                width: 56,
-                height: 56,
-                borderRadius: 18,
+                width: 52,
+                height: 52,
+                borderRadius: 16,
                 background: "var(--md-accent-container)",
                 color: "var(--md-accent)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                fontSize: "1.5em",
+                fontSize: "1.4em",
               }}
             >
               <FaFolderOpen />
@@ -454,8 +533,21 @@ export function LocalLibrary() {
             <div style={{ color: theme.text, fontWeight: 700, fontSize: "1.02em" }}>
               {t("localLibraryTitle")}
             </div>
-            <div style={{ color: theme.textDim, fontSize: "0.86em", lineHeight: 1.5 }}>
+            <div style={{ color: theme.textDim, fontSize: "0.84em", lineHeight: 1.48 }}>
               {t("localPathHint")}
+            </div>
+            <div
+              style={{
+                color: "var(--md-accent)",
+                fontSize: "0.78em",
+                fontWeight: 600,
+                lineHeight: 1.45,
+              }}
+            >
+              {guide.formatsBody}
+            </div>
+            <div style={{ color: theme.textMuted, fontSize: "0.76em", lineHeight: 1.42 }}>
+              {guide.encryptedHint}
             </div>
           </div>
         ) : songs.length === 0 ? (

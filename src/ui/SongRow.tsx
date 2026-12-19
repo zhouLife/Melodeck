@@ -8,6 +8,7 @@ import { playQueue, usePlayer } from "../player/usePlayer";
 import { EqBars } from "./AppShell";
 import { CoverArt } from "./CoverArt";
 import { openSongMenu } from "./songMenu";
+import { tapActivate } from "./tapActivate";
 import { fmtTime, theme } from "./theme";
 
 export const SONG_ROW_HEIGHT = 68;
@@ -61,7 +62,7 @@ export function SongRow({
     <Focusable
       className="dm-interactive dm-row"
       data-playing={isCurrent ? "true" : "false"}
-      onActivate={onClick}
+      {...tapActivate(onClick)}
       onSecondaryButton={onMenu}
       onSecondaryActionDescription={onMenu ? t("moreActions") : undefined}
       style={{

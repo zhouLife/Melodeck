@@ -4,7 +4,7 @@ A lightweight handheld-first music player plugin for Steam Deck Gaming Mode (Dec
 
 ## Features
 
-- **Standalone Local Music (No login required)**: Play audio from Steam Deck internal storage, microSD cards, and NAS shares mounted in SteamOS. Automatically reads MP3/FLAC/M4A/OGG/WAV tags, duration, embedded/folder cover art, and sibling `.lrc` lyrics, with song/album/artist browsing and quick filtering.
+- **Standalone Local Music (No login required)**: Play audio from Steam Deck internal storage, microSD cards, and NAS shares mounted in SteamOS. Supports **MP3, FLAC, WAV, M4A, MP4, AAC, and Ogg Vorbis (`.ogg`/`.oga`)**, automatically reading tags, duration, embedded artwork (up to 15 MB), sibling/folder covers, and `.lrc` lyrics, with song/album/artist browsing and quick filtering.
 - **Audius Open Music (No login required)**: Trending playlists, weekly tracks, 10 genre charts, endless Trending/Lo-Fi radio streams, and full search for songs, playlists, and artists.
 - **Radio Browser Global Live Radio (No login required)**: 40k+ live internet radio stations across curated genre packs (Lo-Fi, Synthwave, Game OST, Anime, Jazz, etc.) and regional charts, automatically filtered to Steam Deck-compatible MP3/AAC/OGG/FLAC streams.
 - **LRCLIB Automatic Synced Lyrics**: Zero-key global synced lyrics matching for Audius tracks, local tracks without `.lrc` files, and online tracks missing native lyrics.
@@ -12,7 +12,17 @@ A lightweight handheld-first music player plugin for Steam Deck Gaming Mode (Dec
 - **4 Handheld Themes & OLED Burn-In Protection**: Material You Dark, OLED True Black (with 180s pixel-shift orbit), Warm Vinyl (rotating record disc), and Cyber Handheld, plus a QAM mini player and click-through In-Game 2-Line Floating Lyrics.
 - **Live 12-Language UI**: Automatically follows SteamOS language or switches live in Settings across Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Russian, German, French, Spanish, Brazilian Portuguese, Polish, and Italian.
 
-Mount NAS shares in SteamOS before adding their paths. Spotify, Apple Music, Deezer, SoundCloud, and YouTube have not been ported yet.
+Mount NAS shares in SteamOS before adding their paths (in Desktop Mode → Konsole):
+
+```sh
+mkdir -p /home/deck/NAS
+# SMB / CIFS (Synology, Unraid, TrueNAS, Windows)
+sudo mount -t cifs //192.168.1.x/Music /home/deck/NAS -o username=USER,password=PASS,uid=1000,gid=1000,iocharset=utf8,vers=3.0,nofail,_netdev
+# NFS
+sudo mount -t nfs 192.168.1.x:/volume1/Music /home/deck/NAS -o ro,nolock,nofail,_netdev
+```
+
+Encrypted app caches (`.qmc*`, `.mflac`, `.ncm`) must be converted to standard MP3/FLAC before playback. Spotify, Apple Music, Deezer, SoundCloud, and YouTube have not been ported yet.
 
 ## Build
 

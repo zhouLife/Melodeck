@@ -3,6 +3,7 @@
 import { CSSProperties, useEffect, useState } from "react";
 import { FaCompactDisc, FaMusic, FaUser } from "react-icons/fa";
 
+import { useResolvedCover } from "./localCover";
 import { theme } from "./theme";
 
 export function CoverArt({
@@ -18,13 +19,14 @@ export function CoverArt({
   kind?: "music" | "album" | "artist";
   style?: CSSProperties;
 }) {
+  const resolved = useResolvedCover(src);
   const [broken, setBroken] = useState(false);
 
   useEffect(() => {
     setBroken(false);
-  }, [src]);
+  }, [resolved]);
 
-  const showImg = !!src && !broken;
+  const showImg = !!resolved && !broken;
   const Icon = kind === "artist" ? FaUser : kind === "album" ? FaCompactDisc : FaMusic;
 
   const boxStyle: CSSProperties = {
@@ -48,7 +50,7 @@ export function CoverArt({
   if (showImg) {
     return (
       <img
-        src={src}
+        src={resolved}
         loading="lazy"
         decoding="async"
         onError={() => setBroken(true)}

@@ -206,7 +206,8 @@ export const toQueueItem = ({
   max_quality,
   name,
   singer,
-  cover,
+  // Never pass inline base64 data URIs over Frontend->Backend RPC (Decky enforces a 1 MB limit).
+  cover: cover?.startsWith("data:") ? (local_path ? `local-cover:${local_path}` : "") : cover,
   duration,
 });
 
@@ -215,11 +216,16 @@ export function playQueue(songs: Song[], startIndex: number) {
   const song = songs[startIndex];
   if (!song) return;
   revisions.track++;
+  const safeCover = song.cover?.startsWith("data:")
+    ? song.local_path
+      ? `local-cover:${song.local_path}`
+      : ""
+    : song.cover;
   state.current = {
     id: song.mid,
     name: song.name,
     singer: song.singer,
-    cover: song.cover,
+    cover: safeCover,
     duration: song.duration,
   };
   notify();

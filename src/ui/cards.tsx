@@ -8,6 +8,7 @@ import { FaPlay } from "react-icons/fa";
 import { Album, Artist, Playlist, Song } from "../api";
 import { fmtCount, t } from "../i18n";
 import { CoverArt } from "./CoverArt";
+import { tapActivate } from "./tapActivate";
 import { theme } from "./theme";
 
 export function Section({
@@ -84,7 +85,7 @@ export function HeroCard({
   return (
     <Focusable
       className="dm-interactive dm-hero"
-      onActivate={disabled ? undefined : onActivate}
+      {...tapActivate(disabled ? undefined : onActivate)}
       autoFocus={initialFocus}
       style={{
         flex: 1,
@@ -170,7 +171,7 @@ export function PlaylistCard({
   return (
     <Focusable
       className="dm-interactive dm-card"
-      onActivate={onActivate}
+      {...tapActivate(onActivate)}
       onSecondaryButton={onMenu}
       onSecondaryActionDescription={onMenu ? t("moreActions") : undefined}
       style={{
@@ -230,7 +231,7 @@ export function SongCell({ song, onActivate }: { song: Song; onActivate: () => v
   return (
     <Focusable
       className="dm-interactive dm-card"
-      onActivate={onActivate}
+      {...tapActivate(onActivate)}
       style={{
         display: "flex",
         alignItems: "center",
@@ -273,7 +274,7 @@ export function AlbumCard({ album, onActivate }: { album: Album; onActivate: () 
   return (
     <Focusable
       className="dm-interactive dm-card"
-      onActivate={onActivate}
+      {...tapActivate(onActivate)}
       style={{
         padding: "0.5rem",
         display: "flex",
@@ -317,7 +318,7 @@ export function ArtistCard({ artist, onActivate }: { artist: Artist; onActivate:
   return (
     <Focusable
       className="dm-interactive dm-card"
-      onActivate={onActivate}
+      {...tapActivate(onActivate)}
       style={{
         textAlign: "center",
         padding: "0.65rem 0.5rem",

@@ -308,6 +308,12 @@ class Playback(PlaybackQueue, PlaybackRadio):
         else:
             n = len(self.queue)
             can_next = can_prev = n > 0
+        raw_art = song.get("cover", "")
+        art_url = (
+            raw_art
+            if isinstance(raw_art, str) and raw_art.startswith(("http://", "https://", "file://"))
+            else ""
+        )
         await self._request_current(
             self.player,
             gen,
@@ -315,7 +321,7 @@ class Playback(PlaybackQueue, PlaybackRadio):
             {
                 "title": song.get("name", ""),
                 "artist": song.get("singer", ""),
-                "art_url": song.get("cover", ""),
+                "art_url": art_url,
                 "length_ms": int(song.get("duration", 0) or 0) * 1000,
                 "track_id": str(song.get("id", "")),
                 "can_next": can_next,

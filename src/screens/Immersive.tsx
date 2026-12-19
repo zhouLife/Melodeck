@@ -10,6 +10,7 @@ import { t, useLang } from "../i18n";
 import { nextTrack, togglePlay, usePlayer } from "../player/usePlayer";
 import { usePlaybackShortcuts } from "../ui/AppShell";
 import { CoverArt } from "../ui/CoverArt";
+import { useResolvedCover } from "../ui/localCover";
 import { ThemeStyles, paletteStyle } from "../ui/styles";
 import { PROVIDER_PALETTES, fmtTime, theme } from "../ui/theme";
 import { usePlayingTick } from "../ui/usePlayingTick";
@@ -87,6 +88,7 @@ export function RadioPage() {
 
 export function Immersive({ title, trash }: { title: string; trash: boolean }) {
   const { current, playing, posSec, wallMs, queueMode } = usePlayer();
+  const resolvedCover = useResolvedCover(current?.cover);
   const [liked, setLiked] = useState(false);
   const tickRef = usePlayingTick<HTMLDivElement>(playing, 1000);
 
@@ -146,13 +148,13 @@ export function Immersive({ title, trash }: { title: string; trash: boolean }) {
         boxSizing: "border-box",
       }}
     >
-      {current.cover && (
+      {resolvedCover && (
         <div
           aria-hidden="true"
           style={{
             position: "absolute",
             inset: "-20%",
-            backgroundImage: `url(${current.cover})`,
+            backgroundImage: `url(${resolvedCover})`,
             backgroundSize: "cover",
             backgroundPosition: "center",
             filter: "blur(56px) saturate(1.4)",

@@ -1,34 +1,21 @@
 import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { useLayoutEffect, useRef, useState } from "react";
-import { FaMusic, FaPause, FaPlay } from "react-icons/fa";
+import { FaPause, FaPlay } from "react-icons/fa";
 
 import { TrackInfo, api } from "../api";
 import { guard } from "../errors";
 import { t } from "../i18n";
+import { CoverArt } from "../ui/CoverArt";
+import { tapActivate } from "../ui/tapActivate";
 import { fmtTime } from "../ui/theme";
 import { windowRange } from "../ui/windowRange";
 
 const ROW_HEIGHT = 72;
 
 export function QueueTrack({ item }: { item: TrackInfo }) {
-  const [failed, setFailed] = useState(false);
-  useLayoutEffect(() => setFailed(false), [item.cover]);
   return (
     <>
-      {item.cover && !failed ? (
-        <img
-          className="dm-queue-cover"
-          src={item.cover}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <div className="dm-queue-cover" style={{ display: "grid", placeItems: "center" }}>
-          <FaMusic aria-hidden />
-        </div>
-      )}
+      <CoverArt src={item.cover} size={44} radius={8} />
       <div className="dm-queue-track">
         <div className="dm-queue-track-name">{item.name || item.id}</div>
         <div className="dm-queue-track-singer">{item.singer}</div>
@@ -65,7 +52,7 @@ function QueueRow({
       preferredFocus={preferred}
       {...(initial ? { autoFocus: true } : {})}
       onGamepadFocus={onFocus}
-      onActivate={() => guard(() => api.queuePlay(index))}
+      {...tapActivate(() => guard(() => api.queuePlay(index)))}
       onOKActionDescription={t("queuePlay")}
       onSecondaryButton={() => guard(() => api.queueRemove(index))}
       onSecondaryActionDescription={t("remove")}

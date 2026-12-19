@@ -36,6 +36,7 @@ import {
 import { Chip, usePageAutoFocus } from "../ui/AppShell";
 import { STYLE_PRESETS, cycleUiStyle, useUiStyle } from "../ui/appearance";
 import { CoverArt } from "../ui/CoverArt";
+import { useResolvedCover } from "../ui/localCover";
 import { activeLineIndex, startedLineIndex } from "../ui/lyricActive";
 import { fmtTime, theme } from "../ui/theme";
 import { useAsync } from "../ui/useAsync";
@@ -227,6 +228,7 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
     () => (current ? api.getLyric(current.id) : Promise.resolve(null)),
     [current?.id]
   );
+  const resolvedCover = useResolvedCover(current?.cover);
 
   if (!current) {
     return (
@@ -291,13 +293,13 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
       }}
     >
       {/* Dynamic ambient backdrop derived from current cover */}
-      {current.cover && (
+      {resolvedCover && (
         <div
           aria-hidden="true"
           style={{
             position: "absolute",
             inset: "-20%",
-            backgroundImage: `url(${current.cover})`,
+            backgroundImage: `url(${resolvedCover})`,
             backgroundSize: "cover",
             backgroundPosition: "center",
             filter: "blur(56px) saturate(1.45)",
