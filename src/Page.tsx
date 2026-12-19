@@ -1,4 +1,4 @@
-import { Focusable, Navigation } from "@decky/ui";
+import { Focusable, GamepadButton, Navigation } from "@decky/ui";
 import { useEffect, useState } from "react";
 import {
   FaBroadcastTower,
@@ -146,6 +146,20 @@ export function Page() {
                 onActivate={() => {
                   const idx = LANG_PREFS.indexOf(langPref);
                   setLangPref(LANG_PREFS[(idx + 1) % LANG_PREFS.length]);
+                }}
+                {...{
+                  onGamepadDirection: (evt: { detail?: { button?: number } }) => {
+                    const b = evt?.detail?.button;
+                    const idx = LANG_PREFS.indexOf(langPref);
+                    if (b === GamepadButton.DIR_LEFT) {
+                      setLangPref(LANG_PREFS[(idx - 1 + LANG_PREFS.length) % LANG_PREFS.length]);
+                    } else if (b === GamepadButton.DIR_RIGHT) {
+                      setLangPref(LANG_PREFS[(idx + 1) % LANG_PREFS.length]);
+                    } else {
+                      return false;
+                    }
+                    return true;
+                  },
                 }}
                 style={{
                   marginTop: "0.55rem",

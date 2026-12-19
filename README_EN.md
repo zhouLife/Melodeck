@@ -10,7 +10,7 @@ A lightweight handheld-first music player plugin for Steam Deck Gaming Mode (Dec
 - **LRCLIB Automatic Synced Lyrics**: Zero-key global synced lyrics matching for Audius tracks, local tracks without `.lrc` files, and online tracks missing native lyrics.
 - **QQ Music & NetEase Cloud Music**: QR login, recommendations/discover, Smart Radio/Personal FM, charts, search, playlists, comments, and word-by-word lyrics.
 - **4 Handheld Themes & OLED Burn-In Protection**: Material You Dark, OLED True Black (with 180s pixel-shift orbit), Warm Vinyl (rotating record disc), and Cyber Handheld, plus a QAM mini player and click-through In-Game 2-Line Floating Lyrics.
-- **Live Multi-Language UI**: Automatically follows SteamOS language or switches live in Settings between Simplified Chinese, Traditional Chinese, English, and Japanese.
+- **Live 12-Language UI**: Automatically follows SteamOS language or switches live in Settings across Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Russian, German, French, Spanish, Brazilian Portuguese, Polish, and Italian.
 
 Mount NAS shares in SteamOS before adding their paths. Spotify, Apple Music, Deezer, SoundCloud, and YouTube have not been ported yet.
 

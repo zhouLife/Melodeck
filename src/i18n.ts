@@ -1,204 +1,50 @@
-// Reactive multi-language i18n: Auto (SteamOS) / 简体中文 / 繁體中文 / English / 日本語.
+// Reactive multi-language i18n: Auto (SteamOS) + 12 major Steam Deck global languages.
 // Persisted in localStorage and updates mounted React trees live without restarting Steam.
 
 import { useEffect, useState } from "react";
 
-export type Lang = "zh" | "zh-TW" | "en" | "ja";
+import { DE, FR } from "./locales/de_fr";
+import { ES, PT_BR } from "./locales/es_pt";
+import { KO, RU } from "./locales/ko_ru";
+import { IT, PL } from "./locales/pl_it";
+import { I18nKey, LocaleDict, ZH } from "./locales/types";
+
+export type { I18nKey };
+
+export type Lang =
+  | "zh"
+  | "zh-TW"
+  | "en"
+  | "ja"
+  | "ko"
+  | "ru"
+  | "de"
+  | "fr"
+  | "es"
+  | "pt-BR"
+  | "pl"
+  | "it";
 export type LangPref = "auto" | Lang;
 
-export const LANG_PREFS: LangPref[] = ["auto", "zh", "zh-TW", "en", "ja"];
+export const LANG_PREFS: LangPref[] = [
+  "auto",
+  "zh",
+  "zh-TW",
+  "en",
+  "ja",
+  "ko",
+  "ru",
+  "de",
+  "fr",
+  "es",
+  "pt-BR",
+  "pl",
+  "it",
+];
 
 const LANG_KEY = "melodeck-lang";
 
-const ZH = {
-  music: "音乐",
-  localMusic: "本地音乐",
-  localDesc: "本机 / TF 卡 / 已挂载 NAS · 免登录即听",
-  localLibraryTitle: "本地曲库",
-  localFilterPlaceholder: "筛选本地歌曲、歌手或专辑…",
-  localFolders: "音乐目录",
-  localAllTracks: "全部歌曲",
-  localAlbums: "专辑",
-  localArtists: "歌手",
-  localUnknownArtist: "未知歌手",
-  localUnknownAlbum: "未知专辑",
-  localNoMatch: "没有匹配的本地歌曲",
-  localTrackCount: "首曲目",
-  localPathHint: "选择 Steam Deck 本机、TF 卡或已挂载 NAS 中的音乐目录，自动解析标签与内嵌封面。",
-  qqDesc: "扫码同步歌单、智能电台与绿钻音质",
-  ncmDesc: "扫码同步每日推荐、私人FM与热评",
-  audius: "Audius 音乐",
-  audiusDesc: "免登录 · 海外电音 / Lo-Fi / 独立音乐热榜 + 自动歌词",
-  radio: "全球电台",
-  radioDesc: "免登录 · 4万+ 全球直播电台（Lo-Fi / 合成波 / 游戏）",
-  audiusTrendingRadio: "潮流无限电台",
-  audiusTrendingDesc: "全网热门独立与电子单曲连播",
-  audiusLofiRadio: "Lo-Fi 专注电台",
-  audiusLofiDesc: "适合掌机刷图与深夜放松",
-  radioStations: "电台广场",
-  radioGenrePacks: "精选主题电台",
-  radioTopGlobal: "全球高赞直播台",
-  radioRegionCharts: "地区与热门电台榜",
-  searchRadioPlaceholder: "搜索全球电台名称或流派（如 lofi、synthwave、jazz）…",
-  liveBadge: "直播中",
-  sourcePickerHint: "选择音乐源开始在掌机上聆听",
-  qamMiniPlaying: "正在播放",
-  qamMiniPaused: "已暂停",
-  volume: "音量",
-  clearFilter: "清除筛选",
-  backToAll: "返回全部",
-  appearanceAndLang: "外观与语言",
-  language: "界面语言",
-  langAuto: "跟随系统 (SteamOS)",
-  versionLabel: "版本",
-  uiStyle: "界面风格",
-  uiStyleDesc: "实时切换掌机外观，专为 Steam Deck 屏幕与 OLED 优化",
-  style_material: "Material You 深色",
-  style_oled: "OLED 纯黑极简",
-  style_vinyl: "复古黑胶暖调",
-  style_cyber: "霓虹电竞掌机",
-  lyricsOnly: "纯歌词",
-  dualLineMode: "双行模式",
-  standardMode: "标准视图",
-  exitLyricsOnly: "退出纯歌词",
-  oledProtectHint: "OLED 防烧屏微移已开启",
-  gameLyricsTitle: "游戏中双行歌词",
-  gameLyricsToggle: "开启游戏悬浮双行歌词",
-  gameLyricsDesc: "边玩游戏边在屏幕边缘显示上下两句实时歌词，不遮挡操作且自带 OLED 防烧屏像素微移",
-  gameLyricsPos: "浮层位置",
-  posTop: "屏幕顶部",
-  posBottom: "屏幕底部",
-  addFolder: "浏览并添加文件夹",
-  removeFolder: "移除目录",
-  localEnabled: "已启用",
-  localFolderEnabled: "文件夹已启用",
-  localFolderExists: "该目录已添加。",
-  localFolderLimit: "最多可添加 32 个目录。",
-  scanMusic: "扫描音乐",
-  localScanPrompt: "添加一个或多个目录后扫描。",
-  localEmpty: "没有找到支持的音频文件。",
-  localScanError: "扫描失败，请检查目录路径及访问权限。",
-  qq: "QQ音乐",
-  ncm: "网易云音乐",
-  openPlayer: "打开播放器",
-  login: "扫码登录",
-  loginQr: "请用手机 App 扫码",
-  loginWaiting: "等待扫码…",
-  loginScanned: "已扫码,请在手机确认",
-  loginDone: "登录成功",
-  loginTimeout: "二维码已过期,请重试",
-  loginRefuse: "已取消授权",
-  loginError: "登录失败,请重试",
-  searchPlaceholder: "搜索歌曲",
-  search: "搜索",
-  noResults: "无结果",
-  playPause: "播放/暂停",
-  nextTrack: "下一首",
-  nowPlaying: "正在播放",
-  nothingPlaying: "暂无播放",
-  noLyric: "暂无歌词",
-  recommend: "推荐",
-  discover: "发现",
-  dailyRec: "每日推荐",
-  dailyDesc: "根据你的口味生成 30 首",
-  errNotLoggedIn: "需要登录,请在快捷菜单扫码登录",
-  smartRadio: "智能电台",
-  guessYouLike: "猜你喜欢",
-  guessDesc: "根据听歌口味推荐",
-  radarRec: "雷达推荐",
-  radarDesc: "无限推荐流",
-  recPlaylists: "推荐歌单",
-  newSongs: "新歌首发",
-  playAll: "播放全部",
-  songsUnit: "首",
-  fmTitle: "私人FM",
-  fmDesc: "只属于你的电台",
-  like: "红心",
-  unlike: "取消红心",
-  trash: "不喜欢并跳过",
-  listeningRadio: "正在收听电台",
-  exitRadio: "退出电台",
-  openQam: "打开快捷菜单登录",
-  myMusic: "我的音乐",
-  myTab: "我的",
-  favSongs: "我喜欢",
-  listenRank: "听歌排行",
-  createdPlaylists: "自建歌单",
-  favPlaylists: "收藏歌单",
-  catSongs: "单曲",
-  catPlaylists: "歌单",
-  catAlbums: "专辑",
-  catArtists: "歌手",
-  toplists: "榜单",
-  hotSongs: "热门歌曲",
-  hotSearch: "热搜",
-  hotTag: "热",
-  newTag: "新",
-  lyrics: "歌词",
-  comments: "热评",
-  noComments: "暂无评论",
-  queueTitle: "播放队列",
-  queueEmpty: "队列为空",
-  clearQueue: "清空",
-  queuePlay: "播放此曲",
-  queueCurrentTrack: "当前歌曲",
-  queueRadioDescription: "后续歌曲由电台自动推荐。",
-  queueUnavailable: "暂时无法读取播放队列",
-  queueRetry: "重试",
-  remove: "移除",
-  playNext: "下一首播放",
-  addToQueue: "添加到队列末尾",
-  favPlaylist: "收藏歌单",
-  favPlaylistDone: "已收藏",
-  favToPlaylist: "收藏到歌单",
-  addedToPlaylist: "已收藏",
-  moreActions: "更多操作",
-  playError: "无法播放(无版权 / 需登录 / VIP)",
-  selectProvider: "请先在快捷菜单选择音乐源",
-  unavailable: "暂时不可用",
-  qqLogin: "QQ 登录",
-  wxLogin: "微信登录",
-  logout: "退出登录",
-  switchProvider: "切换音乐源",
-  loading: "加载中…",
-  back: "返回",
-  errInvalidRequest: "请求无效,请重试",
-  errTimeout: "请求超时,请重试",
-  errUpstreamTimeout: "音乐源响应超时,请稍后重试",
-  errProviderStart: "音乐源启动失败,请重试",
-  errPlayerStart: "播放器启动失败,请尝试重新安装插件",
-  errPlayback: "播放失败,请重试",
-  errNetSlow: "网络缓慢,加载超时,请稍后重试",
-  errNetwork: "网络异常,请检查网络连接",
-  errAudio: "音频设备异常",
-  errLogin: "登录失败,请重试",
-  errLoginDeviceLimit: "登录设备超限,请在其他设备退出 QQ 音乐后重试",
-  errLoginRestricted: "账号受限或已被封禁",
-  errLoginRateLimit: "操作过于频繁,请稍后再试",
-  errProvider: "音乐源出错",
-  vipQqSvip: "超级会员",
-  vipQqLuxury: "豪华绿钻",
-  vipQqGreen: "绿钻",
-  vipNcm: "黑胶VIP",
-  vipAnnual: "(年费)",
-  quality: "音质",
-  qualityCap: "音质上限",
-  quality_standard: "标准 128k",
-  quality_high: "高品质 320k",
-  quality_lossless: "无损",
-  qualityDesc: "按上限自动降级,无版权或非会员的歌曲仍会以较低音质播放。切歌后生效。",
-  storage: "存储",
-  cacheUsage: "缓存占用",
-  clearCache: "清理缓存",
-  cacheCleared: "缓存已清理",
-  clearData: "清除数据",
-  clearDataConfirm: "再按一次确认清除",
-  clearDataDesc: "登出所有账号并清空队列与偏好",
-} as const;
-
-export type I18nKey = keyof typeof ZH;
-
-const STRINGS: Record<Lang, Record<I18nKey, string>> = {
+const STRINGS: Record<Lang, LocaleDict> = {
   zh: ZH,
   "zh-TW": {
     music: "音樂",
@@ -756,6 +602,14 @@ const STRINGS: Record<Lang, Record<I18nKey, string>> = {
     clearDataConfirm: "もう一度押して確定",
     clearDataDesc: "全アカウントからログアウトし、キューと設定を消去します",
   },
+  ko: KO,
+  ru: RU,
+  de: DE,
+  fr: FR,
+  es: ES,
+  "pt-BR": PT_BR,
+  pl: PL,
+  it: IT,
 };
 
 function detectSystemLang(): Lang {
@@ -777,6 +631,14 @@ function detectSystemLang(): Lang {
         return "zh";
       }
       if (lower.startsWith("ja")) return "ja";
+      if (lower.startsWith("ko")) return "ko";
+      if (lower.startsWith("ru")) return "ru";
+      if (lower.startsWith("de")) return "de";
+      if (lower.startsWith("fr")) return "fr";
+      if (lower.startsWith("es")) return "es";
+      if (lower.startsWith("pt")) return "pt-BR";
+      if (lower.startsWith("pl")) return "pl";
+      if (lower.startsWith("it")) return "it";
       if (lower.startsWith("en")) return "en";
     }
   } catch {
@@ -788,8 +650,8 @@ function detectSystemLang(): Lang {
 function loadLangPref(): LangPref {
   try {
     const v = localStorage.getItem(LANG_KEY);
-    if (v === "auto" || v === "zh" || v === "zh-TW" || v === "en" || v === "ja") {
-      return v;
+    if (v && LANG_PREFS.includes(v as LangPref)) {
+      return v as LangPref;
     }
   } catch {
     /* ignore */
@@ -852,6 +714,22 @@ export function langOptionLabel(pref: LangPref): string {
       return "English";
     case "ja":
       return "日本語";
+    case "ko":
+      return "한국어";
+    case "ru":
+      return "Русский";
+    case "de":
+      return "Deutsch";
+    case "fr":
+      return "Français";
+    case "es":
+      return "Español";
+    case "pt-BR":
+      return "Português (Brasil)";
+    case "pl":
+      return "Polski";
+    case "it":
+      return "Italiano";
   }
 }
 
@@ -859,11 +737,35 @@ export function t(key: I18nKey): string {
   return STRINGS[currentLang]?.[key] ?? STRINGS.en[key] ?? STRINGS.zh[key] ?? key;
 }
 
-const FORMATTERS: Record<Lang, Intl.NumberFormat> = {
-  zh: new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }),
-  "zh-TW": new Intl.NumberFormat("zh-TW", { notation: "compact", maximumFractionDigits: 1 }),
-  en: new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }),
-  ja: new Intl.NumberFormat("ja-JP", { notation: "compact", maximumFractionDigits: 1 }),
+const LOCALE_TAGS: Record<Lang, string> = {
+  zh: "zh-CN",
+  "zh-TW": "zh-TW",
+  en: "en-US",
+  ja: "ja-JP",
+  ko: "ko-KR",
+  ru: "ru-RU",
+  de: "de-DE",
+  fr: "fr-FR",
+  es: "es-ES",
+  "pt-BR": "pt-BR",
+  pl: "pl-PL",
+  it: "it-IT",
 };
 
-export const fmtCount = (n: number): string => FORMATTERS[currentLang].format(n);
+const FORMATTER_CACHE: Partial<Record<Lang, Intl.NumberFormat>> = {};
+
+export function fmtCount(n: number): string {
+  try {
+    let fmt = FORMATTER_CACHE[currentLang];
+    if (!fmt) {
+      fmt = new Intl.NumberFormat(LOCALE_TAGS[currentLang], {
+        notation: "compact",
+        maximumFractionDigits: 1,
+      });
+      FORMATTER_CACHE[currentLang] = fmt;
+    }
+    return fmt.format(n);
+  } catch {
+    return String(n);
+  }
+}
