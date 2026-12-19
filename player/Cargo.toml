@@ -32,3 +32,4 @@ idna_adapter = "=1.0.0"
 [dev-dependencies]
 # 测试用 WAV 构造流;dev 依赖的特性不会进 release 构建(resolver 2)
 rodio = { version = "0.22", default-features = false, features = ["wav"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
