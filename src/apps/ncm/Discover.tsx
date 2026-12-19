@@ -13,10 +13,10 @@ import { openPlaylistMenu } from "../../ui/playlistMenu";
 import { usePageAutoFocus } from "../../ui/AppShell";
 import { ToplistSection } from "../../ui/ToplistSection";
 import { Grid, HeroCard, PlaylistCard, Section } from "../../ui/cards";
-import { theme } from "../../ui/theme";
+import { PROVIDER_PALETTES, theme } from "../../ui/theme";
 import { useAsync } from "../../ui/useAsync";
 
-const NCM_RED = "#ec4141";
+const NCM_RED = PROVIDER_PALETTES.ncm.accent;
 
 export function Discover() {
   const initialFocus = usePageAutoFocus();
@@ -42,15 +42,17 @@ export function Discover() {
 
   return (
     <div
+      className="dm-scroll"
       style={{
         display: "flex",
         flexDirection: "column",
-        gap: "1.25rem",
+        gap: "1.15rem",
         flexGrow: 1,
         minWidth: 0,
         minHeight: 0,
         overflowY: "auto",
-        paddingRight: "0.25rem",
+        padding: "4px 6px 14px",
+        boxSizing: "border-box",
       }}
     >
       <Section title={t("dailyRec")}>
@@ -70,7 +72,7 @@ export function Discover() {
         <div style={{ color: theme.textDim }}>{t("unavailable")}</div>
       ) : (
         <Section title={t("recPlaylists")}>
-          <Grid cols={6}>
+          <Grid cols={5}>
             {data.playlists.map((pl) => (
               <PlaylistCard
                 key={pl.id}

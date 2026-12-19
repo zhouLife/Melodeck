@@ -5,6 +5,7 @@ import { FaMusic } from "react-icons/fa";
 import { Boundary } from "./Boundary";
 import { Page, ROUTE } from "./Page";
 import { QAM } from "./QAM";
+import { GameLyricsOverlay } from "./overlays/GameLyricsOverlay";
 import { startPlayer, stopPlayer } from "./player/usePlayer";
 import { ALBUM_ROUTE, AlbumDetailPage } from "./screens/AlbumDetail";
 import { ARTIST_ROUTE, ArtistDetailPage } from "./screens/ArtistDetail";
@@ -48,10 +49,15 @@ export default definePlugin(() => {
       <RadioPage />
     </Boundary>
   ));
+  routerHook.addGlobalComponent("MelodeckGameLyrics", () => (
+    <Boundary>
+      <GameLyricsOverlay />
+    </Boundary>
+  ));
   enableMenuInjection(); // 左侧 Steam 菜单注入「音乐」入口(可选增强,失败不影响 QAM/账号页入口)
   return {
-    name: "Decky-musiczzz",
-    titleView: <div className={staticClasses.Title}>{"Decky-musiczzz"}</div>,
+    name: "Melodeck",
+    titleView: <div className={staticClasses.Title}>{"Melodeck"}</div>,
     icon: <FaMusic />,
     content: (
       <Boundary>
@@ -61,6 +67,7 @@ export default definePlugin(() => {
     onDismount() {
       stopPlayer();
       disableMenuInjection();
+      routerHook.removeGlobalComponent("MelodeckGameLyrics");
       routerHook.removeRoute(ROUTE);
       routerHook.removeRoute(DETAIL_ROUTE);
       routerHook.removeRoute(ALBUM_ROUTE);

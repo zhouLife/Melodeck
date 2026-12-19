@@ -3,9 +3,9 @@
 
 DECK_HOST is required; DECK_PASS is sent only to sudo's stdin. DECK_PLUGIN_PATH
 selects an existing absolute plugins directory when service discovery is unclear.
-Usage: python3 scripts/deploy_target.py preflight --name 'Decky Music'
-       python3 scripts/deploy_target.py install --name 'Decky Music' \
-           --plugins /actual/homebrew/plugins --zip 'out/Decky Music.zip'
+Usage: python3 scripts/deploy_target.py preflight --name 'Melodeck'
+       python3 scripts/deploy_target.py install --name 'Melodeck' \
+           --plugins /actual/homebrew/plugins --zip 'out/Melodeck.zip'
 """
 
 import argparse
@@ -256,7 +256,7 @@ def install_remote(name, override, expected, upload):
     plugins = preflight(name, override, expected)
     account = plugin_account(service_properties(), plugins)
     with tempfile.TemporaryDirectory(
-        prefix=".decky-music-stage-", dir=plugins
+        prefix=".melodeck-stage-", dir=plugins
     ) as temporary:
         plugin = unpack_plugin(Path(upload) / "plugin.zip", Path(temporary), name)
         binary_dir = plugin / "bin"
@@ -323,9 +323,9 @@ def remote_call(host, operation, name, override, **kwargs):
 
 def upload_and_install(host, name, override, plugins, archive):
     upload = ssh(
-        host, ["mktemp", "-d", "/tmp/decky-music.XXXXXXXXXX"], capture=True
+        host, ["mktemp", "-d", "/tmp/melodeck.XXXXXXXXXX"], capture=True
     ).stdout.strip()
-    if not re.fullmatch(r"/tmp/decky-music\.[A-Za-z0-9]{10}", upload):
+    if not re.fullmatch(r"/tmp/melodeck\.[A-Za-z0-9]{10}", upload):
         raise DeployError("remote mktemp returned an unexpected staging directory")
     try:
         artifacts = [

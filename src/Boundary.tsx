@@ -13,7 +13,7 @@ export class Boundary extends Component<{ children: ReactNode }, { error: Error 
   }
 
   componentDidCatch(error: Error, info: unknown) {
-    console.error("[decky-music] render error", error, info);
+    console.error("[melodeck] render error", error, info);
   }
 
   render() {

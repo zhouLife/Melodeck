@@ -49,7 +49,7 @@ impl Device {
 
 /// 读设备文件;不存在或读不动就生成一个并落盘。
 ///
-/// `state_dir` 由 bridge 经 `DECKY_MUSIC_STATE_DIR` 注入。缺失(如直接起进程做测试)时
+/// `state_dir` 由 bridge 经 `MELODECK_STATE_DIR` 注入。缺失(如直接起进程做测试)时
 /// 退回进程内随机,行为等同库的默认,不为此挡住启动。
 pub fn load(state_dir: Option<&str>) -> Device {
     let Some(path) = state_dir.map(|d| PathBuf::from(d).join(FILE)) else {

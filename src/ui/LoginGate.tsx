@@ -1,6 +1,4 @@
-// 登录门(共享):整页需要登录态的内容(私人FM / 我的音乐 / 我的)未登录时显示引导空态,
-// 一键拉开 QAM 扫码(登录 UI 只维护 QAM 一份,见 docs/design/ui-rules.md;全屏登录页方案已否决)。
-// 自管登录态:挂载拉取 + 订阅 login done 事件即时放行,无需上层传参。
+// Material You Dark Handheld LoginGate: guides user to QAM QR login without leaving Game Mode.
 
 import { DialogButton, Focusable, Navigation } from "@decky/ui";
 import { ReactNode, useEffect, useState } from "react";
@@ -12,7 +10,7 @@ import { usePageAutoFocus } from "./AppShell";
 import { theme } from "./theme";
 
 export function LoginGate({ children }: { children: ReactNode }) {
-  const [loggedIn, setLoggedIn] = useState<boolean | null>(null); // null = 检查中
+  const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
   const initialFocus = usePageAutoFocus();
 
   useEffect(() => {
@@ -24,7 +22,7 @@ export function LoginGate({ children }: { children: ReactNode }) {
         .catch(() => alive && setLoggedIn(false));
     check();
     const off = onLogin((e) => {
-      if (e.type === LoginStatus.Done) check(); // QAM 扫码成功即时放行
+      if (e.type === LoginStatus.Done) check();
     });
     return () => {
       alive = false;
@@ -39,20 +37,42 @@ export function LoginGate({ children }: { children: ReactNode }) {
   return (
     <Focusable
       style={{
-        flexGrow: 1,
-        minWidth: 0,
+        margin: "auto",
+        maxWidth: 420,
+        padding: "1.6rem 1.8rem",
+        borderRadius: theme.radiusLg,
+        background: theme.surface1,
+        border: `1px solid ${theme.outline}`,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
-        gap: "1rem",
+        textAlign: "center",
+        gap: "0.9rem",
       }}
     >
-      <FaUserLock style={{ fontSize: "2.2em", color: theme.textDim }} />
-      <div style={{ color: theme.textDim }}>{t("errNotLoggedIn")}</div>
+      <div
+        style={{
+          width: 56,
+          height: 56,
+          borderRadius: 18,
+          background: "var(--md-accent-container)",
+          color: "var(--md-accent)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          fontSize: "1.5em",
+        }}
+      >
+        <FaUserLock />
+      </div>
+      <div style={{ color: theme.text, fontSize: "0.95em", lineHeight: 1.45 }}>
+        {t("errNotLoggedIn")}
+      </div>
       <DialogButton
+        className="dm-interactive dm-btn-primary"
         {...(initialFocus ? ({ autoFocus: true } as object) : {})}
-        style={{ minWidth: 0, width: "auto", padding: "0.5em 1.5em" }}
+        style={{ minWidth: 0, width: "auto", padding: "0.5rem 1.4rem" }}
         onClick={() => Navigation.OpenQuickAccessMenu()}
       >
         {t("openQam")}

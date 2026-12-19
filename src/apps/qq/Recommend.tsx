@@ -14,10 +14,10 @@ import { openPlaylistMenu } from "../../ui/playlistMenu";
 import { usePageAutoFocus } from "../../ui/AppShell";
 import { ToplistSection } from "../../ui/ToplistSection";
 import { Grid, HeroCard, PlaylistCard, Section, SongCell } from "../../ui/cards";
-import { theme } from "../../ui/theme";
+import { PROVIDER_PALETTES, theme } from "../../ui/theme";
 import { useAsync } from "../../ui/useAsync";
 
-const QQ_GREEN = "#31c27c";
+const QQ_GREEN = PROVIDER_PALETTES.qq.accent;
 
 export function Recommend() {
   const initialFocus = usePageAutoFocus();
@@ -37,15 +37,17 @@ export function Recommend() {
   const empty = data.playlists.length === 0 && data.newsongs.length === 0;
   return (
     <div
+      className="dm-scroll"
       style={{
         display: "flex",
         flexDirection: "column",
-        gap: "1.25rem",
+        gap: "1.15rem",
         flexGrow: 1,
         minWidth: 0,
         minHeight: 0,
         overflowY: "auto",
-        paddingRight: "0.25rem",
+        padding: "4px 6px 14px",
+        boxSizing: "border-box",
       }}
     >
       <Section title={t("smartRadio")}>
@@ -74,7 +76,7 @@ export function Recommend() {
       {/* 固定列数 × 后端取数条数 = 整行(歌单 12=6×2,新歌 12=3×4),不留残行 */}
       {data.playlists.length > 0 && (
         <Section title={t("recPlaylists")}>
-          <Grid cols={6}>
+          <Grid cols={5}>
             {data.playlists.map((pl) => (
               <PlaylistCard
                 key={pl.id}
@@ -89,7 +91,7 @@ export function Recommend() {
 
       {data.newsongs.length > 0 && (
         <Section title={t("newSongs")}>
-          <Grid cols={3}>
+          <Grid cols={2}>
             {data.newsongs.map((s, i) => (
               <SongCell key={s.mid} song={s} onActivate={() => playQueue(data.newsongs, i)} />
             ))}

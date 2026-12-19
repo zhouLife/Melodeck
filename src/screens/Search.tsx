@@ -1,7 +1,4 @@
-// 搜索屏(共享,两个 provider 都用)。仅内容区;外框由 shell 提供。
-// 分类 Tab(单曲/歌单/专辑/歌手,L2/R2 切换,复用 SecondaryTabs)+ 空查询态热搜胶囊(点击即搜)。
-// 无搜索按钮:输入即搜(600ms 防抖,Steam 商店范式;手柄打完字免挪焦点),清空回热搜态。
-// 专辑/歌手分类等歌手/专辑详情页落地后再加(结果无处可去是死胡同);联想补全同期。
+// Material You Dark Handheld Search Screen: instant debounced search + tactile trending pills.
 
 import { Focusable, TextField } from "@decky/ui";
 import { useEffect, useState } from "react";
@@ -16,12 +13,11 @@ import { useAsync } from "../ui/useAsync";
 
 const DEBOUNCE_MS = 600;
 
-export function Search() {
+export function Search({ mode = "full" }: { mode?: "full" | "audius" | "radio" }) {
   const initialFocus = usePageAutoFocus();
-  const [kw, setKw] = useState(""); // 输入框值
-  const [query, setQuery] = useState(""); // 生效查询("" = 显示热搜)
+  const [kw, setKw] = useState("");
+  const [query, setQuery] = useState("");
 
-  // 输入即搜:虚拟键盘逐键触发 onChange,防抖后落 query;热搜点词走 pick 即时生效
   useEffect(() => {
     const id = setTimeout(() => setQuery(kw.trim()), DEBOUNCE_MS);
     return () => clearTimeout(id);
@@ -32,62 +28,66 @@ export function Search() {
     setQuery(word);
   };
 
+  const placeholder = mode === "radio" ? t("searchRadioPlaceholder") : t("searchPlaceholder");
+
   return (
-    // minWidth:0 必须有:缺了则 min-width:auto 以行内 nowrap 长歌名的 min-content 为下限,
-    // 长标题会把整页撑宽,焦点滚动进而横向拽走 Page 容器(分页加载后实测踩过)
     <div
       style={{
         display: "flex",
         flexDirection: "column",
-        gap: "1rem",
+        gap: "0.9rem",
         flexGrow: 1,
         minWidth: 0,
         minHeight: 0,
       }}
     >
-      {/* 初始焦点必须走 Focusable 的 autoFocus(Valve 虚拟焦点树),不能用 TextField 的
-          focusOnMount —— 后者只给 DOM 焦点,虚拟焦点树里没人被选中,shell 根 Focusable 收不到
-          第一次 L1/R1(那一下被 Steam 拿去播种焦点),表现为"进搜索页要按两次才切 tab"。 */}
       <Focusable style={{ flexShrink: 0 }} autoFocus={initialFocus}>
         <TextField
           value={kw}
           onChange={(e) => setKw(e.target.value)}
-          {...({ placeholder: t("searchPlaceholder") } as object)}
+          {...({ placeholder } as object)}
         />
       </Focusable>
 
       {query ? (
-        // key=query:查询变化时整组重挂(内容视图 useEffect([]) 只跑一次,靠重挂重拉)
-        <SecondaryTabs
-          key={query}
-          tabs={[
-            {
-              id: "songs",
-              title: t("catSongs"),
-              content: <SongListView fetch={(offset) => api.searchSongs(query, offset)} />,
-            },
-            {
-              id: "playlists",
-              title: t("catPlaylists"),
-              content: (
-                <PlaylistGridView
-                  fetch={(offset) => api.searchPlaylists(query, offset)}
-                  favoritable
-                />
-              ),
-            },
-            {
-              id: "albums",
-              title: t("catAlbums"),
-              content: <AlbumGridView fetch={(offset) => api.searchAlbums(query, offset)} />,
-            },
-            {
-              id: "artists",
-              title: t("catArtists"),
-              content: <ArtistGridView fetch={(offset) => api.searchArtists(query, offset)} />,
-            },
-          ]}
-        />
+        mode === "radio" ? (
+          <SongListView key={query} fetch={(offset) => api.searchSongs(query, offset)} />
+        ) : (
+          <SecondaryTabs
+            key={query}
+            tabs={[
+              {
+                id: "songs",
+                title: t("catSongs"),
+                content: <SongListView fetch={(offset) => api.searchSongs(query, offset)} />,
+              },
+              {
+                id: "playlists",
+                title: t("catPlaylists"),
+                content: (
+                  <PlaylistGridView
+                    fetch={(offset) => api.searchPlaylists(query, offset)}
+                    favoritable={mode === "full"}
+                  />
+                ),
+              },
+              ...(mode === "full"
+                ? [
+                    {
+                      id: "albums",
+                      title: t("catAlbums"),
+                      content: <AlbumGridView fetch={(offset) => api.searchAlbums(query, offset)} />,
+                    },
+                  ]
+                : []),
+              {
+                id: "artists",
+                title: t("catArtists"),
+                content: <ArtistGridView fetch={(offset) => api.searchArtists(query, offset)} />,
+              },
+            ]}
+          />
+        )
       ) : (
         <HotSearch onPick={pick} />
       )}
@@ -95,7 +95,6 @@ export function Search() {
   );
 }
 
-// 热搜胶囊墙:挂载拉一次;失败/空静默隐藏(热搜是锦上添花,不打扰搜索主流程)
 function HotSearch({ onPick }: { onPick: (kw: string) => void }) {
   const hot = useAsync(
     () =>
@@ -108,11 +107,11 @@ function HotSearch({ onPick }: { onPick: (kw: string) => void }) {
 
   if (!hot?.length) return null;
   return (
-    <div style={{ minHeight: 0, overflowY: "auto" }}>
-      <div style={{ color: theme.textDim, fontSize: "0.85em", marginBottom: "0.6rem" }}>
+    <div className="dm-scroll" style={{ minHeight: 0, overflowY: "auto" }}>
+      <div style={{ color: theme.text, fontSize: "0.92em", fontWeight: 700, marginBottom: "0.65rem" }}>
         {t("hotSearch")}
       </div>
-      <Focusable style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
+      <Focusable style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem" }}>
         {hot.map((keyword) => (
           <HotKeywordChip key={keyword.keyword} keyword={keyword} onPick={onPick} />
         ))}
@@ -133,26 +132,24 @@ function HotKeywordChip({
 
   return (
     <Focusable
+      className="dm-interactive dm-chip"
       onActivate={() => onPick(keyword.keyword)}
       style={{
-        padding: "0.25em 0.9em",
-        borderRadius: 999,
-        background: "rgba(255,255,255,0.06)",
-        color: theme.text,
-        fontSize: "0.9em",
+        padding: "0.35rem 0.95rem",
+        fontSize: "0.88em",
         whiteSpace: "nowrap",
-        display: "flex",
+        display: "inline-flex",
         alignItems: "center",
-        gap: "0.4em",
+        gap: "0.45em",
       }}
     >
       {label && (
         <span
           style={{
-            padding: "0 0.35em",
-            borderRadius: 3,
-            background: `${theme.accent}22`,
-            color: theme.accent,
+            padding: "0.05em 0.42em",
+            borderRadius: theme.radiusPill,
+            background: "var(--md-accent-container)",
+            color: "var(--md-accent)",
             fontSize: "0.72em",
             fontWeight: 700,
             lineHeight: 1.4,

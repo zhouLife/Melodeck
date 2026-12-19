@@ -1,26 +1,44 @@
-// 内容页共享原语:Section 小节 / HeroCard 大入口卡 / PlaylistCard 歌单卡 / SongCell 歌曲格。
-// 视觉遵循 docs/design/ui-rules.md:封面即卡片(小圆角)、细白描边焦点、品牌色只做点缀。
-// 网格容器统一 MAINTAIN_X(上下移动不错列)。
+// Material You Dark Handheld content primitives: Section, Grid, HeroCard, PlaylistCard, SongCell, AlbumCard, ArtistCard.
+// Optimized for Steam Deck 7-inch screen legibility, generous tap/focus targets, and clear D-pad focus rings.
 
 import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
-
 import { CSSProperties, ReactNode } from "react";
+import { FaPlay } from "react-icons/fa";
 
 import { Album, Artist, Playlist, Song } from "../api";
 import { fmtCount, t } from "../i18n";
+import { CoverArt } from "./CoverArt";
 import { theme } from "./theme";
 
-// 小节:小字灰标题 + 内容
-export function Section({ title, children }: { title: string; children: ReactNode }) {
+export function Section({
+  title,
+  badge,
+  children,
+}: {
+  title: string;
+  badge?: ReactNode;
+  children: ReactNode;
+}) {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-      <div style={{ color: theme.textDim, fontSize: "0.8em", fontWeight: 600 }}>{title}</div>
+    <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+        <div
+          style={{
+            color: theme.text,
+            fontSize: "0.95em",
+            fontWeight: 700,
+            letterSpacing: "0.01em",
+          }}
+        >
+          {title}
+        </div>
+        {badge}
+      </div>
       {children}
     </div>
   );
 }
 
-// 网格容器:MAINTAIN_X。cols = 固定列数(配合取数条数凑整行,避免残行)
 export function Grid({
   cols,
   children,
@@ -45,9 +63,7 @@ export function Grid({
   );
 }
 
-// 大入口卡(智能电台/每日推荐):Steam 库风格 —— 近黑竖向渐变底 + 中性发丝边,
-// 品牌色只出现在右缘超大裁切水印图标与其辉光(遵守"品牌色只做点缀")。
-// 辉光固定半径且钉在右缘中点:卡片宽窄不同(QQ 半宽 / NCM 全宽)时光斑不随宽度跑位
+// Expressive Material You HeroCard: tonal container with soft icon badge, dynamic accent glow, and clear hierarchy.
 export function HeroCard({
   title,
   subtitle,
@@ -67,6 +83,7 @@ export function HeroCard({
 }) {
   return (
     <Focusable
+      className="dm-interactive dm-hero"
       onActivate={disabled ? undefined : onActivate}
       autoFocus={initialFocus}
       style={{
@@ -74,44 +91,73 @@ export function HeroCard({
         position: "relative",
         overflow: "hidden",
         display: "flex",
-        flexDirection: "column",
-        justifyContent: "center",
-        padding: "1.1rem 1.25rem",
-        borderRadius: theme.radius,
-        background: `radial-gradient(circle 240px at 100% 50%, ${accent}30, transparent), linear-gradient(180deg, #1d2129, #14161c)`,
-        border: "1px solid rgba(255,255,255,0.07)",
+        alignItems: "center",
+        gap: "0.95rem",
+        padding: "1rem 1.2rem",
+        background: `radial-gradient(circle 220px at 96% 50%, color-mix(in oklab, ${accent} 26%, transparent), transparent), linear-gradient(135deg, ${theme.surface2}, ${theme.surface1})`,
         opacity: disabled ? 0.45 : 1,
-        minHeight: 92,
+        minHeight: 88,
       }}
     >
       <div
         style={{
+          width: 48,
+          height: 48,
+          borderRadius: 15,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+          background: `color-mix(in oklab, ${accent} 20%, ${theme.surface3})`,
+          color: accent,
+          fontSize: "1.35em",
+          border: `1px solid color-mix(in oklab, ${accent} 34%, transparent)`,
+        }}
+      >
+        {icon}
+      </div>
+      <div style={{ position: "relative", minWidth: 0, flexGrow: 1, paddingRight: "2.2rem" }}>
+        <div
+          style={{
+            color: theme.text,
+            fontWeight: 700,
+            fontSize: "1.1em",
+            lineHeight: 1.25,
+          }}
+        >
+          {title}
+        </div>
+        <div
+          style={{
+            color: theme.textDim,
+            fontSize: "0.84em",
+            marginTop: "0.2rem",
+            lineHeight: 1.35,
+          }}
+        >
+          {subtitle}
+        </div>
+      </div>
+      <div
+        aria-hidden="true"
+        style={{
           position: "absolute",
-          right: "-0.2em",
+          right: "-0.12em",
           top: "50%",
           transform: "translateY(-50%)",
-          fontSize: "4.6em",
+          fontSize: "4.4em",
           lineHeight: 1,
           color: accent,
-          opacity: 0.16,
+          opacity: 0.12,
           pointerEvents: "none",
         }}
       >
         {icon}
       </div>
-      <div style={{ position: "relative", minWidth: 0, paddingRight: "3.5rem" }}>
-        <div style={{ color: theme.text, fontWeight: 700, fontSize: "1.15em" }}>{title}</div>
-        <div style={{ color: theme.textDim, fontSize: "0.8em", marginTop: "0.25rem" }}>
-          {subtitle}
-        </div>
-      </div>
     </Focusable>
   );
 }
 
-// 歌单卡:方形封面 + 播放量角标 + 名称(两行截断)。
-// onMenu 可选 —— 只有"能收藏"的歌单才传(榜单/自建/已收藏不传,见 ui/playlistMenu 注释);
-// 传了才出 X 提示,图例只显示当前真能执行的动作。
 export function PlaylistCard({
   pl,
   onActivate,
@@ -123,49 +169,50 @@ export function PlaylistCard({
 }) {
   return (
     <Focusable
+      className="dm-interactive dm-card"
       onActivate={onActivate}
       onSecondaryButton={onMenu}
       onSecondaryActionDescription={onMenu ? t("moreActions") : undefined}
-      style={{ borderRadius: theme.radius }}
+      style={{
+        padding: "0.5rem",
+        display: "flex",
+        flexDirection: "column",
+        gap: "0.45rem",
+      }}
     >
       <div style={{ position: "relative" }}>
-        <img
-          src={pl.cover || undefined}
-          loading="lazy"
-          decoding="async"
-          style={{
-            width: "100%",
-            aspectRatio: "1",
-            objectFit: "cover",
-            borderRadius: theme.radius,
-            background: "#333",
-            display: "block",
-          }}
-          alt=""
-        />
+        <CoverArt src={pl.cover} radius={11} kind="music" />
         {pl.play_count > 0 && (
           <span
             style={{
               position: "absolute",
-              top: 4,
-              left: 4,
-              padding: "0.1em 0.45em",
-              borderRadius: 3,
-              background: "rgba(0,0,0,0.6)",
+              top: 6,
+              right: 6,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "0.25em",
+              padding: "0.18em 0.5em",
+              borderRadius: theme.radiusPill,
+              background: "rgba(16, 19, 24, 0.78)",
+              backdropFilter: "blur(8px)",
               color: theme.text,
-              fontSize: "0.7em",
+              fontSize: "0.68em",
+              fontWeight: 600,
+              fontVariantNumeric: "tabular-nums",
             }}
           >
-            ▶ {fmtCount(pl.play_count)}
+            <FaPlay style={{ fontSize: "0.75em" }} />
+            {fmtCount(pl.play_count)}
           </span>
         )}
       </div>
       <div
         style={{
           color: theme.text,
-          fontSize: "0.82em",
-          marginTop: "0.35rem",
-          lineHeight: 1.3,
+          fontSize: "0.85em",
+          fontWeight: 600,
+          lineHeight: 1.32,
+          padding: "0 0.15rem",
           display: "-webkit-box",
           WebkitLineClamp: 2,
           WebkitBoxOrient: "vertical",
@@ -178,38 +225,26 @@ export function PlaylistCard({
   );
 }
 
-// 歌曲格(新歌网格):左封面 + 右歌名/歌手
+// Handheld-optimized song card (paired in 2-col grids so titles remain crisp on 7" screens)
 export function SongCell({ song, onActivate }: { song: Song; onActivate: () => void }) {
   return (
     <Focusable
+      className="dm-interactive dm-card"
       onActivate={onActivate}
       style={{
         display: "flex",
         alignItems: "center",
-        gap: "0.6rem",
-        padding: "0.35rem",
-        borderRadius: theme.radius,
+        gap: "0.75rem",
+        padding: "0.5rem 0.65rem",
       }}
     >
-      <img
-        src={song.cover || undefined}
-        loading="lazy"
-        decoding="async"
-        style={{
-          width: 56,
-          height: 56,
-          borderRadius: theme.radius,
-          objectFit: "cover",
-          background: "#333",
-          flexShrink: 0,
-        }}
-        alt=""
-      />
-      <div style={{ minWidth: 0 }}>
+      <CoverArt src={song.cover} size={52} radius={10} />
+      <div style={{ minWidth: 0, flexGrow: 1 }}>
         <div
           style={{
             color: theme.text,
-            fontSize: "0.9em",
+            fontSize: "0.92em",
+            fontWeight: 600,
             overflow: "hidden",
             whiteSpace: "nowrap",
             textOverflow: "ellipsis",
@@ -220,43 +255,40 @@ export function SongCell({ song, onActivate }: { song: Song; onActivate: () => v
         <div
           style={{
             color: theme.textDim,
-            fontSize: "0.78em",
+            fontSize: "0.8em",
+            marginTop: "0.18rem",
             overflow: "hidden",
             whiteSpace: "nowrap",
             textOverflow: "ellipsis",
           }}
         >
-          {song.singer}
+          {song.singer || song.album || t("localUnknownArtist")}
         </div>
       </div>
     </Focusable>
   );
 }
 
-// 专辑卡(搜索专辑分类):方形封面 + 专辑名 + 歌手副题
 export function AlbumCard({ album, onActivate }: { album: Album; onActivate: () => void }) {
   return (
-    <Focusable onActivate={onActivate} style={{ borderRadius: theme.radius }}>
-      <img
-        src={album.cover || undefined}
-        loading="lazy"
-        decoding="async"
-        style={{
-          width: "100%",
-          aspectRatio: "1",
-          objectFit: "cover",
-          borderRadius: theme.radius,
-          background: "#333",
-          display: "block",
-        }}
-        alt=""
-      />
+    <Focusable
+      className="dm-interactive dm-card"
+      onActivate={onActivate}
+      style={{
+        padding: "0.5rem",
+        display: "flex",
+        flexDirection: "column",
+        gap: "0.4rem",
+      }}
+    >
+      <CoverArt src={album.cover} radius={11} kind="album" />
       <div
         style={{
           color: theme.text,
-          fontSize: "0.82em",
-          marginTop: "0.35rem",
+          fontSize: "0.85em",
+          fontWeight: 600,
           lineHeight: 1.3,
+          padding: "0 0.1rem",
           display: "-webkit-box",
           WebkitLineClamp: 2,
           WebkitBoxOrient: "vertical",
@@ -268,7 +300,8 @@ export function AlbumCard({ album, onActivate }: { album: Album; onActivate: () 
       <div
         style={{
           color: theme.textDim,
-          fontSize: "0.72em",
+          fontSize: "0.76em",
+          padding: "0 0.1rem",
           overflow: "hidden",
           whiteSpace: "nowrap",
           textOverflow: "ellipsis",
@@ -280,32 +313,27 @@ export function AlbumCard({ album, onActivate }: { album: Album; onActivate: () 
   );
 }
 
-// 歌手卡(搜索歌手分类):圆头像 + 居中名字
 export function ArtistCard({ artist, onActivate }: { artist: Artist; onActivate: () => void }) {
   return (
     <Focusable
+      className="dm-interactive dm-card"
       onActivate={onActivate}
-      style={{ borderRadius: theme.radius, textAlign: "center", padding: "0.25rem" }}
+      style={{
+        textAlign: "center",
+        padding: "0.65rem 0.5rem",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: "0.45rem",
+      }}
     >
-      <img
-        src={artist.avatar || undefined}
-        loading="lazy"
-        decoding="async"
-        style={{
-          width: "100%",
-          aspectRatio: "1",
-          objectFit: "cover",
-          borderRadius: "50%",
-          background: "#333",
-          display: "block",
-        }}
-        alt=""
-      />
+      <CoverArt src={artist.avatar} radius="50%" kind="artist" />
       <div
         style={{
           color: theme.text,
-          fontSize: "0.82em",
-          marginTop: "0.35rem",
+          fontSize: "0.86em",
+          fontWeight: 600,
+          width: "100%",
           overflow: "hidden",
           whiteSpace: "nowrap",
           textOverflow: "ellipsis",

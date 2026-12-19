@@ -72,7 +72,7 @@ pub(crate) async fn socket_loop(socket: &str) -> Result<(), Box<dyn std::error::
         }
     });
 
-    let debug = std::env::var("DECKY_MUSIC_DEBUG").is_ok(); // release 下不发 debug 日志
+    let debug = std::env::var("MELODECK_DEBUG").is_ok(); // release 下不发 debug 日志
 
     // NDJSON:每条一行 {json}\n,UTF-8,单条 ≤ 1 MiB。
     while let Some(line) = protocol::read_frame(&mut reader, &mut frame).await? {

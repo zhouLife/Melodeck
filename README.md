@@ -1,14 +1,18 @@
-# Decky-musiczzz
+# Melodeck
 
-Steam Deck 游戏模式的音乐插件。此项目将 QPlayer 的音乐播放能力移植到 Decky Loader。
+专为 Steam Deck 游戏模式打造的轻量掌机音乐播放器插件（基于 Decky Loader），开箱即支持本地曲库、Audius 国际音乐、Radio Browser 全球电台、LRCLIB 自动同步歌词以及 QQ 音乐 / 网易云音乐。
 
 ## 功能
 
-- QQ 音乐与网易云音乐。
-- Steam Deck 本机、microSD/TF 卡以及已挂载 NAS 的本地音乐；使用 Decky 原生文件夹选择器选目录，支持添加多个路径。
-- 中文和英文界面：根据 SteamOS/Decky WebView 提供的系统语言自动选择，中文环境显示简体中文，其余环境显示英文。
+- **独立本地音乐模式（免登录即听）**：支持 Steam Deck 本机、microSD/TF 卡以及已挂载 NAS 目录，自动读取 MP3/FLAC/M4A/OGG/WAV 音频标签、时长、内嵌/目录封面与同目录 `.lrc` 歌词，支持按歌曲/专辑/歌手浏览与快速筛选。
+- **Audius 国际开放音乐（免登录即听）**：热门歌单、单曲趋势、10 大流派榜单、潮流/Lo-Fi 无限电台与全局搜索。
+- **Radio Browser 全球网络电台（免登录即听）**：4 万+ 全球合法直播电台（Lo-Fi、Synthwave、Game OST、Anime、Jazz 等精选主题包与地区榜），自动过滤为 Steam Deck 兼容的 MP3/AAC/OGG/FLAC 流。
+- **LRCLIB 全球同步歌词自动匹配**：无需 Key，自动为 Audius 单曲、无本地 `.lrc` 的本地曲目及缺少歌词的在线曲目匹配同步歌词，直通纯歌词模式、双行模式与游戏中双行悬浮歌词。
+- **QQ 音乐与网易云音乐**：扫码登录、推荐/发现、电台/私人 FM、榜单、搜索、我的歌单、热评与逐字歌词。
+- **4 套掌机风格 & OLED 防烧屏**：支持 Material You 深色、OLED 纯黑极简（自带像素微移）、复古黑胶暖调、霓虹电竞掌机，以及 QAM 迷你播放控制卡和游戏中双行悬浮歌词。
+- **中英文界面**：根据 SteamOS/Decky WebView 系统语言自动切换简体中文与英文。
 
-本地曲库当前按文件名显示歌曲，不读取音频标签或封面。NAS 必须先挂载到 SteamOS 可访问的目录。Spotify、Apple Music、Deezer、SoundCloud 和 YouTube 尚未移植。
+NAS 必须先挂载到 SteamOS 可访问的目录。Spotify、Apple Music、Deezer、SoundCloud 和 YouTube 尚未移植。
 
 ## 构建
 
@@ -21,8 +25,6 @@ DECKY_BUILD_SUDO=0 bash scripts/decky-build.sh --build-as-root
 bash scripts/full-package.sh
 ```
 
-独立安装包输出为 `Decky-musiczzz.full.zip`。`out/` 中 Decky CLI 的 ZIP 是中间包，不包含本地 player/provider 二进制。
+独立安装包输出为 `Melodeck.full.zip`。`out/` 中 Decky CLI 的 ZIP 是中间包，不包含本地 player/provider 二进制。
 
-## 致谢与许可
-
-播放器移植基于 [TIMER-err/qplayer](https://github.com/TIMER-err/qplayer)，其 Apache License 2.0 文本保存在 `LICENSE-QPLAYER.md`。请同时遵守本仓库的 `LICENSE`。
+推送到 `main` 分支后，GitHub Actions 会自动编译 Rust 服务并打包 `Melodeck.full.zip`（可在仓库 **Actions** 页面 Artifacts 中下载）；推送 `v*` 标签（如 `v0.1.0`）时会自动创建 Release 并附加 `Melodeck.full.zip`。

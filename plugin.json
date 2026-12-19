@@ -1,11 +1,11 @@
 {
-  "name": "Decky-musiczzz",
+  "name": "Melodeck",
   "author": "每次醒来",
   "flags": [],
   "api_version": 1,
   "publish": {
-    "tags": ["music", "local-music", "qq-music", "netease"],
-    "description": "Steam Deck 游戏模式音乐播放器，支持 QQ 音乐、网易云音乐、本地文件夹、TF 卡及已挂载 NAS。",
+    "tags": ["music", "local-music", "audius", "radio", "lyrics", "qq-music", "netease"],
+    "description": "Steam Deck 游戏模式音乐播放器，支持本地音乐、Audius、Radio Browser 全球电台、LRCLIB 自动同步歌词、QQ 音乐与网易云音乐。",
     "image": ""
   }
 }

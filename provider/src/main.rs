@@ -42,8 +42,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (rd, wr) = stream.into_split();
     let mut reader = BufReader::new(rd);
     let mut frame = Vec::new();
-    let state_dir = std::env::var("DECKY_MUSIC_STATE_DIR").ok();
-    let debug = std::env::var("DECKY_MUSIC_DEBUG").is_ok();
+    let state_dir = std::env::var("MELODECK_STATE_DIR").ok();
+    let debug = std::env::var("MELODECK_DEBUG").is_ok();
     let out = writer(wr);
     let mut ncm = ncm::Ncm::new(state_dir.as_deref());
     let mut qq = qq::Qq::new(state_dir.as_deref(), debug);

@@ -20,7 +20,7 @@ export function ToplistSection() {
   if (!toplists?.length) return null;
   return (
     <Section title={t("toplists")}>
-      <Grid cols={6}>
+      <Grid cols={5}>
         {toplists.map((top) => (
           <PlaylistCard key={top.id} pl={top} onActivate={() => openToplistDetail(top)} />
         ))}

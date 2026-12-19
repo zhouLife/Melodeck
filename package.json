@@ -1,7 +1,7 @@
 {
-  "name": "decky-musiczzz",
+  "name": "melodeck",
   "version": "0.1.0",
-  "description": "Steam Deck Game Mode music player ported from QPlayer",
+  "description": "Lightweight Steam Deck Game Mode music player for Decky Loader",
   "type": "module",
   "packageManager": "pnpm@11.3.0",
   "scripts": {

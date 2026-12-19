@@ -26,9 +26,11 @@ class Playback(PlaybackQueue, PlaybackRadio):
         radio_fetcher=None,
         auth_retry=None,
         quality=None,
+        custom_resolver=None,
     ):
         self.player = player
         self.provider = provider
+        self._custom_resolver = custom_resolver
         # 音质上限的读取器(bridge 的 settings 是真相源)。取不到就让 provider 用它自己的默认档。
         self._quality = quality or (lambda: "")
         self.play_mode = play_mode if play_mode in PLAY_MODES else "list_loop"
@@ -167,6 +169,18 @@ class Playback(PlaybackQueue, PlaybackRadio):
             local_path = item.get("local_path")
             if local_path:
                 return await self._load_track(item, gen, "", quiet, local_path)
+            item_id = str(item.get("id") or "")
+            if self._custom_resolver and item_id.startswith(("audius:", "radio:")):
+                url = await self._custom_resolver(item)
+                self._check_current(gen)
+                if not url:
+                    self.last_error = "fetch_failed" if item_id.startswith("radio:") else "no_playable"
+                    log("bridge", "own", "warn", f"custom_resolver failed: {self.last_error}")
+                    if not quiet:
+                        await self._emit("error", {"code": self.last_error, "message": self.last_error})
+                        self._check_current(gen)
+                    return False
+                return await self._load_track(item, gen, url, quiet)
             r = await self._resolve_url(item, gen)
             if not r.ok:
                 self.last_error = safe_code(r.error.code) if r.error else "play_failed"

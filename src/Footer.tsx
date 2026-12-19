@@ -1,7 +1,7 @@
 import { FaTag } from "react-icons/fa";
 
 // 构建时由 rollup.config.js 从 package.json 注入,发版改版本号即自动跟上
-import VERSION from "decky-music:version";
+import VERSION from "melodeck:version";
 
 const rowStyle: React.CSSProperties = { display: "flex", alignItems: "center", gap: "0.4rem" };
 

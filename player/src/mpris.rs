@@ -97,7 +97,7 @@ fn track_path(id: &str) -> TrackId {
     if id.is_empty() {
         return TrackId::NO_TRACK;
     }
-    let mut s = String::from("/org/mpris/decky_music/track/");
+    let mut s = String::from("/org/mpris/melodeck/track/");
     for c in id.chars() {
         s.push(if c.is_ascii_alphanumeric() || c == '_' {
             c
@@ -162,7 +162,7 @@ impl RootInterface for MprisImpl {
         Ok(false)
     }
     async fn identity(&self) -> fdo::Result<String> {
-        Ok("Decky Music".into())
+        Ok("Melodeck".into())
     }
     async fn desktop_entry(&self) -> fdo::Result<String> {
         Ok(String::new())
@@ -294,8 +294,8 @@ pub async fn start(ctl: UnboundedSender<String>) -> Option<Arc<MprisServer>> {
         state: Mutex::new(MprisState::new()),
         ctl: ctl.clone(),
     };
-    // bus 名后缀须唯一且不以数字开头:decky_music.instance<pid>
-    let suffix = format!("decky_music.instance{}", std::process::id());
+    // bus 名后缀须唯一且不以数字开头:melodeck.instance<pid>
+    let suffix = format!("melodeck.instance{}", std::process::id());
     match Server::new(&suffix, imp).await {
         Ok(srv) => {
             let _ = ctl.send(log_json(

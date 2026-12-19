@@ -1,18 +1,17 @@
-// provider app 外壳(共享):首行 = Logo | L1 | 顶层页签 | R1 | 播放状态徽章;内容全宽。
-// 遵循 docs/design/ui-rules.md「去常驻播放条」「顶栏分层」:
-//  - 无底部 MiniPlayer;徽章纯展示(小封面 + EQ,不带歌名——CSS 视口仅 854px,
-//    NCM 五页签下歌名跑马灯会把首行挤形变),不进焦点树;
-//  - 根级 Focusable 接管 L1/R1 切页(onButtonDown)与 Start 盲操播放/暂停(onMenuButton),
-//    无当前曲时 Start 不响应且不出提示;底部图例由系统渲染,只声明文案。
-// 不用原生 Tabs:它把内容区也约束进头行中列(Logo/徽章占位后内容失去全宽)。
+// Shared handheld AppShell: floating Material You dark pill top bar + full-width content region.
+// Designed for Steam Deck 7-inch Game Mode (~854x534 CSS viewport):
+//  - Compact single-row pill nav with sculpted L1/R1 shoulder keycaps + active dynamic accent pill
+//  - Right-side compact NowPlayingBadge (rounded cover + animated EQ) — pure display, never traps focus
+//  - Root Focusable binds L1/R1 tab cycling, Start blind play/pause, and Y queue drawer
 
 import { Focusable, GamepadButton } from "@decky/ui";
-import { createContext, ReactNode, useContext, useState } from "react";
-import { FaMusic } from "react-icons/fa";
+import { createContext, PointerEvent as ReactPointerEvent, ReactNode, useContext, useRef, useState } from "react";
+import { FaMusic, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 
 import { t } from "../i18n";
 import { openQueueOverlay } from "../overlays/QueueOverlay";
-import { togglePlay, usePlayer } from "../player/usePlayer";
+import { setVolume, togglePlay, usePlayer } from "../player/usePlayer";
+import { CoverArt } from "./CoverArt";
 import { cancelInitialFocus, createPageFocusState, cyclePage, selectPage } from "./pageFocus";
 import { theme } from "./theme";
 
@@ -24,13 +23,12 @@ export type AppTab = {
 };
 
 type AppShellProps = {
-  name: string; // provider 显示名(Logo 旁)
-  accent: string; // 品牌色:只用于 Logo 与徽章 EQ 点缀(规则:品牌色不铺底)
+  name: string;
+  accent: string;
   tabs: AppTab[];
+  showBrand?: boolean;
 };
 
-// 页签循环选择 + 初始焦点(AppShell L1/R1 与 SecondaryTabs L2/R2 共用)。
-// 状态机是 pageFocus.ts 的纯函数(单测在 tests/pageFocus.test.mjs),这里只做 React 封装。
 export function useTabCycle<T extends { id: string }>(tabs: T[], initialFocus = true) {
   const [state, setState] = useState(() => createPageFocusState(tabs[0].id, initialFocus));
   return {
@@ -41,13 +39,10 @@ export function useTabCycle<T extends { id: string }>(tabs: T[], initialFocus = 
     allowInitialFocus: state.allowInitialFocus,
     cycle: (d: -1 | 1) => setState((s) => cyclePage(s, tabs, d)),
     select: (id: string) => setState((s) => selectPage(s, id)),
-    // 用户产生了切页以外的输入 → 迟到的异步内容不再抢焦点
     cancelInitialFocus: () => setState(cancelInitialFocus),
   };
 }
 
-// 全局播放快捷键(Focusable 属性组):Start 盲操播放/暂停 + Y 队列浮层,无当前曲时
-// 不响应且隐藏图例提示。shell 与独立路由页(歌单详情等)共用,保证快捷键处处一致。
 export function usePlaybackShortcuts() {
   const { current } = usePlayer();
   return {
@@ -62,7 +57,7 @@ export function usePlaybackShortcuts() {
   };
 }
 
-export function AppShell({ name, accent, tabs }: AppShellProps) {
+export function AppShell({ name, accent, tabs, showBrand = true }: AppShellProps) {
   const { idx, allowInitialFocus, cycle, select, cancelInitialFocus } = useTabCycle(tabs);
   const shortcuts = usePlaybackShortcuts();
 
@@ -74,7 +69,7 @@ export function AppShell({ name, accent, tabs }: AppShellProps) {
         flexGrow: 1,
         minWidth: 0,
         minHeight: 0,
-        gap: "0.75rem",
+        gap: "0.85rem",
       }}
       onButtonDown={(evt) => {
         const detail = evt?.detail;
@@ -91,9 +86,9 @@ export function AppShell({ name, accent, tabs }: AppShellProps) {
         tabs={tabs}
         activeId={tabs[idx].id}
         allowInitialFocus={allowInitialFocus}
+        showBrand={showBrand}
         onSelect={select}
       />
-      {/* 内容:全宽,页面自管滚动。页面主要控件仅在用户尚未移动焦点时取初始焦点。 */}
       <PageAutoFocusContext.Provider value={allowInitialFocus}>
         <div style={{ flexGrow: 1, minHeight: 0, minWidth: 0, display: "flex" }}>
           {tabs[idx].content}
@@ -109,72 +104,227 @@ type AppHeaderProps = {
   tabs: AppTab[];
   activeId: string;
   allowInitialFocus: boolean;
+  showBrand: boolean;
   onSelect: (id: string) => void;
 };
 
-// 首行:系统 chrome 在其上方,不绘制不聚焦。
-function AppHeader({ name, accent, tabs, activeId, allowInitialFocus, onSelect }: AppHeaderProps) {
+function HeaderVolume({ wide }: { wide: boolean }) {
+  const { volume } = usePlayer();
+  const trackRef = useRef<HTMLDivElement>(null);
+  const draggingRef = useRef(false);
+  const volPct = Math.round(Math.max(0, Math.min(1, volume)) * 100);
+  const muted = volPct === 0;
+
+  const applyClientX = (clientX: number) => {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    setVolume(Math.round(ratio * 20) / 20);
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    draggingRef.current = true;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    applyClientX(e.clientX);
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    applyClientX(e.clientX);
+  };
+
+  const onPointerUp = () => {
+    draggingRef.current = false;
+  };
+
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexShrink: 0 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexShrink: 0 }}>
-        <FaMusic style={{ color: accent }} />
-        <span style={{ color: theme.text, fontWeight: 600, whiteSpace: "nowrap" }}>{name}</span>
+    <Focusable
+      className="dm-interactive dm-slider dm-slider-compact"
+      aria-label={`${t("volume")} ${volPct}%`}
+      onActivate={() => setVolume(muted ? 0.8 : 0)}
+      {...{
+        onGamepadDirection: (evt: { detail?: { button?: number } }) => {
+          const b = evt?.detail?.button;
+          if (b === GamepadButton.DIR_LEFT) setVolume(volume - 0.05);
+          else if (b === GamepadButton.DIR_RIGHT) setVolume(volume + 0.05);
+          else return false;
+          return true;
+        },
+      }}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "0.55rem",
+        padding: "0.35rem 0.45rem",
+        borderRadius: theme.radiusPill,
+        background: "transparent",
+        border: "none",
+        flexShrink: 0,
+      }}
+    >
+      {muted ? (
+        <FaVolumeMute style={{ color: theme.textMuted, fontSize: "0.95em", flexShrink: 0 }} />
+      ) : (
+        <FaVolumeUp style={{ color: theme.textDim, fontSize: "0.95em", flexShrink: 0 }} />
+      )}
+      <div
+        ref={trackRef}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        style={{
+          width: wide ? 156 : 104,
+          padding: "10px 0",
+          margin: "-10px 0",
+          flexShrink: 0,
+          cursor: "pointer",
+        }}
+      >
+        <div className="dm-slider-track">
+          <div className="dm-slider-fill" style={{ width: `${volPct}%` }} />
+          <div className="dm-slider-thumb" style={{ left: `${volPct}%` }} />
+        </div>
       </div>
-      <Chip>L1</Chip>
-      <Focusable
+      <span
+        style={{
+          color: theme.textDim,
+          fontSize: "0.8em",
+          fontWeight: 600,
+          fontVariantNumeric: "tabular-nums",
+          minWidth: "2.6em",
+          textAlign: "right",
+          flexShrink: 0,
+        }}
+      >
+        {volPct}%
+      </span>
+    </Focusable>
+  );
+}
+
+function AppHeader({
+  name,
+  accent,
+  tabs,
+  activeId,
+  allowInitialFocus,
+  showBrand,
+  onSelect,
+}: AppHeaderProps) {
+  const compactTabs = tabs.length >= 5;
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: compactTabs ? "0.45rem" : "0.65rem",
+        flexShrink: 0,
+        padding: "0.38rem 0.7rem",
+        borderRadius: theme.radiusPill,
+        background: "var(--md-surface-1)",
+        border: "1px solid var(--md-outline)",
+      }}
+    >
+      {/* Wide touch- & gamepad-friendly top-left volume slider (aligned with Steam Deck physical volume rocker) */}
+      <HeaderVolume wide={!compactTabs} />
+
+      {showBrand && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "0.35rem",
+            paddingLeft: "0.1rem",
+            flexShrink: 0,
+          }}
+        >
+          <FaMusic style={{ color: accent, fontSize: "0.8em" }} />
+          <span
+            style={{
+              color: theme.textDim,
+              fontWeight: 600,
+              fontSize: compactTabs ? "0.8em" : "0.84em",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {name}
+          </span>
+        </div>
+      )}
+
+      {/* Unified L1 + Tabs + R1 navigation cluster so shoulder keycaps sit right beside the tabs */}
+      <div
         style={{
           display: "flex",
+          alignItems: "center",
           justifyContent: "center",
-          gap: "0.5rem",
+          gap: compactTabs ? "0.35rem" : "0.55rem",
           flexGrow: 1,
           minWidth: 0,
         }}
       >
-        {tabs.map((tab) => {
-          const active = tab.id === activeId;
-          return (
-            <TabPill
-              key={`${tab.id}:${active ? "active" : "inactive"}:${
-                tab.focusTabFallback ? "fallback" : "content"
-              }`}
-              title={tab.title}
-              active={active}
-              autoFocus={active && !!tab.focusTabFallback && allowInitialFocus}
-              onActivate={() => onSelect(tab.id)}
-            />
-          );
-        })}
-      </Focusable>
-      <Chip>R1</Chip>
-      <NowPlayingBadge accent={accent} />
+        <Chip>L1</Chip>
+
+        <Focusable
+          style={{
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            gap: compactTabs ? "0.2rem" : "0.35rem",
+            minWidth: 0,
+            overflowX: "auto",
+          }}
+        >
+          {tabs.map((tab) => {
+            const active = tab.id === activeId;
+            return (
+              <TabPill
+                key={`${tab.id}:${active ? "active" : "inactive"}:${
+                  tab.focusTabFallback ? "fallback" : "content"
+                }`}
+                title={tab.title}
+                active={active}
+                compact={compactTabs}
+                autoFocus={active && !!tab.focusTabFallback && allowInitialFocus}
+                onActivate={() => onSelect(tab.id)}
+              />
+            );
+          })}
+        </Focusable>
+
+        <Chip>R1</Chip>
+      </div>
+
+      {activeId !== "nowplaying" && <NowPlayingBadge />}
     </div>
   );
 }
 
-// 页签胶囊:激活态浅底深字,可聚焦可 A 激活(硬规则:交互元素全可聚焦)。
-// 常规页面不由页签抢默认焦点；只有当前页面没有可执行控件时才显式作为 fallback。
 function TabPill({
   title,
   active,
+  compact,
   autoFocus,
   onActivate,
 }: {
   title: string;
   active: boolean;
+  compact?: boolean;
   autoFocus: boolean;
   onActivate: () => void;
 }) {
   return (
     <Focusable
+      className="dm-interactive dm-pill"
+      data-active={active ? "true" : "false"}
       onActivate={onActivate}
       {...(autoFocus ? ({ autoFocus: true } as object) : {})}
       style={{
-        padding: "0.25em 1em",
-        borderRadius: 999,
+        padding: compact ? "0.3rem 0.65rem" : "0.34rem 0.9rem",
         whiteSpace: "nowrap",
-        background: active ? "#e6e6e6" : "transparent",
-        color: active ? "#0e0e10" : theme.textDim,
-        fontWeight: active ? 600 : 400,
+        fontSize: compact ? "0.83em" : "0.88em",
+        lineHeight: 1.2,
       }}
     >
       {title}
@@ -184,63 +334,50 @@ function TabPill({
 
 const PageAutoFocusContext = createContext(true);
 
-/** 当前页面的异步主要控件是否仍可取初始焦点。用户产生其他输入后即为 false。 */
 export function usePageAutoFocus() {
   return useContext(PageAutoFocusContext);
 }
 
-// L1/R1、L2/R2 提示章(页面内提示,非系统图例;非交互)。
-// 白底小章,字号/内边距压小一号,省首行宽度预算(纯灰字方案被否:太素)。
+// Sculpted Steam Deck gamepad shoulder/trigger keycap badge
 export function Chip({ children }: { children: ReactNode }) {
-  return (
-    <span
-      style={{
-        flexShrink: 0,
-        background: "#fff",
-        color: "#000",
-        fontWeight: 700,
-        fontSize: "0.65em",
-        borderRadius: 3,
-        padding: "0.1em 0.4em",
-      }}
-    >
-      {children}
-    </span>
-  );
+  return <span className="dm-keycap">{children}</span>;
 }
 
-// 顶层页签行右侧状态徽章:小封面 + EQ 播放态。纯展示,不参与焦点。
-// 不带歌名:歌名在正在播放页/队列浮层可见,首行宽度留给页签。
-function NowPlayingBadge({ accent }: { accent: string }) {
+function NowPlayingBadge() {
   const { current, playing } = usePlayer();
-  if (!current || !current.name) return null; // 无名(旧存档恢复占位)不显示,避免孤零零一个 EQ
+  if (!current || !current.name) return null;
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexShrink: 0 }}>
-      {current.cover && (
-        <img
-          src={current.cover}
-          style={{ width: 24, height: 24, borderRadius: 2, objectFit: "cover", flexShrink: 0 }}
-          alt=""
-        />
-      )}
-      <EqBars playing={playing} color={accent} />
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "0.45rem",
+        padding: "0.18rem 0.6rem 0.18rem 0.22rem",
+        borderRadius: theme.radiusPill,
+        background: "color-mix(in oklab, var(--md-accent) 12%, transparent)",
+        flexShrink: 0,
+      }}
+    >
+      <CoverArt src={current.cover} size={22} radius={6} style={{ border: "none" }} />
+      <EqBars playing={playing} color="var(--md-accent)" />
     </div>
   );
 }
 
-// 三根竖条 EQ:播放时动画,暂停时静止低条。keyframes 只注入本组件。
-function EqBars({ playing, color }: { playing: boolean; color: string }) {
+export function EqBars({ playing, color }: { playing: boolean; color: string }) {
+  const heights = ["42%", "85%", "60%", "95%"];
   return (
-    <div style={{ display: "flex", alignItems: "flex-end", gap: 2, height: 14, flexShrink: 0 }}>
-      <style>{`@keyframes dmEq{0%{height:30%}50%{height:100%}100%{height:30%}}`}</style>
-      {[0, 1, 2].map((i) => (
+    <div style={{ display: "flex", alignItems: "center", gap: 2, height: 12, flexShrink: 0 }}>
+      {heights.map((h, i) => (
         <span
           key={i}
           style={{
-            width: 3,
-            height: "30%",
+            width: 2,
+            height: playing ? h : "28%",
+            borderRadius: 99,
             background: color,
-            animation: playing ? `dmEq 0.9s ease-in-out ${i * 0.2}s infinite` : "none",
+            opacity: playing ? 0.95 : 0.55,
+            animation: playing ? `dmEq 0.95s ease-in-out ${i * 0.16}s infinite` : "none",
           }}
         />
       ))}

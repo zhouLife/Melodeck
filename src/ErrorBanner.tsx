@@ -1,27 +1,37 @@
 import { DialogButton } from "@decky/ui";
+import { FaExclamationCircle, FaTimes } from "react-icons/fa";
 
 import { type ErrorScope, useError } from "./errors";
+import { theme } from "./ui/theme";
 
-// 在 UI 内渲染异步/事件错误(Steam 原生 toast 太短)。有错才显示,可关闭。
+// Material You tonal error banner with icon + high-contrast text (never color alone).
 export function ErrorBanner({ scope = "page" }: { scope?: ErrorScope }) {
   const [msg, clear] = useError(scope);
   if (!msg) return null;
   return (
     <div
+      role="alert"
       style={{
         display: "flex",
         alignItems: "center",
-        gap: "0.5rem",
-        margin: "0.5rem 0",
-        padding: "0.5rem 0.75rem",
-        borderRadius: 4,
-        background: "rgba(220, 60, 60, 0.15)",
-        border: "1px solid rgba(220, 60, 60, 0.5)",
+        gap: "0.65rem",
+        margin: "0 0 0.65rem",
+        padding: "0.6rem 0.85rem",
+        borderRadius: 14,
+        background: "rgba(255, 137, 125, 0.14)",
+        border: "1px solid rgba(255, 137, 125, 0.45)",
+        color: theme.text,
       }}
     >
-      <div style={{ flexGrow: 1, whiteSpace: "pre-wrap", fontSize: "0.85em" }}>{msg}</div>
-      <DialogButton style={{ minWidth: 0, width: 44, padding: "0.25rem" }} onClick={clear}>
-        ×
+      <FaExclamationCircle style={{ color: "#ff897d", fontSize: "1.05em", flexShrink: 0 }} aria-hidden="true" />
+      <div style={{ flexGrow: 1, whiteSpace: "pre-wrap", fontSize: "0.86em", lineHeight: 1.4 }}>{msg}</div>
+      <DialogButton
+        className="dm-interactive dm-btn-tonal"
+        aria-label="Dismiss error"
+        style={{ minWidth: 0, width: 36, height: 36, padding: 0, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}
+        onClick={clear}
+      >
+        <FaTimes />
       </DialogButton>
     </div>
   );

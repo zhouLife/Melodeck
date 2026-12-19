@@ -95,7 +95,7 @@ export function WindowedList<T>({
   );
 
   return (
-    <div ref={viewport.ref} onScroll={viewport.onScroll} style={{ ...style, gap: 0 }}>
+    <div ref={viewport.ref} className="dm-scroll" onScroll={viewport.onScroll} style={{ ...style, gap: 0 }}>
       <div style={{ height: range.before, flexShrink: 0 }} />
       {items.slice(range.start, range.end).map((item, index) => (
         <div
@@ -137,7 +137,7 @@ export function WindowedGrid<T extends { id: string }>({
   const end = Math.min(items.length, range.end * cols);
 
   return (
-    <div ref={viewport.ref} onScroll={viewport.onScroll} style={style}>
+    <div ref={viewport.ref} className="dm-scroll" onScroll={viewport.onScroll} style={style}>
       <div style={{ height: range.before }} />
       <Grid cols={cols} style={{ gridAutoRows: `${cardHeight}px` }}>
         {items.slice(start, end).map((item, index) => renderItem(item, start + index))}

@@ -44,6 +44,7 @@ class Bridge(Supervision, ProviderRPC, PlaybackRPC, LocalLibraryRPC):
             radio_fetcher=self._radio_fetch,
             auth_retry=self._refresh_credential,
             quality=lambda: self.settings.get("quality", music_settings.DEFAULT_QUALITY),
+            custom_resolver=self._resolve_custom_url,
         )
         # 恢复上次的普通队列(只存了 id 类字段;不自动开播,见 docs/design/queue.md §1.1)
         self.playback.restore(self.settings.get("queue"))

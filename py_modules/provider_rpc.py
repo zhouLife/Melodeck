@@ -7,7 +7,13 @@ import music_settings
 from ipc import ConnectionOrigin
 from log import log
 from diagnostics import safe_code, safe_command, safe_event
+import audius_provider
+import radio_provider
+from local_library import read_local_lyric
+from lrclib import fetch_lrclib_lyric
 from queue_items import songs_to_items
+
+ZERO_LOGIN_PROVIDERS = ("local", "audius", "radio")
 
 
 class ProviderRPC:
@@ -81,12 +87,34 @@ class ProviderRPC:
         music_settings.save_settings(self.settings)
         await self._ensure_provider(which)
 
+    async def _resolve_custom_url(self, item: dict) -> str:
+        item_id = str(item.get("id") or "")
+        if item_id.startswith("audius:"):
+            return await audius_provider.resolve_stream_url(item_id)
+        if item_id.startswith("radio:"):
+            return await radio_provider.resolve_stream_url(item_id)
+        return ""
+
+    def _find_queue_track(self, mid: str) -> dict | None:
+        playback = getattr(self, "playback", None)
+        queue = getattr(playback, "queue", None)
+        if not isinstance(queue, list):
+            return None
+        for item in queue:
+            if isinstance(item, dict) and item.get("id") == mid:
+                return item
+        return None
+
     async def get_provider(self) -> dict:
         # 读回当前 provider + 是否已登录(bridge 是真相源),并幂等拉起 provider 进程、选中音源:
         # 解决"settings 预设了 provider、首次加载 UI 拿到了但进程没起"的问题。
         which = self.settings.get("provider")
         await self._ensure_provider(which)
-        logged_in = bool((self.settings.get("accounts") or {}).get(which))
+        logged_in = (
+            True
+            if which in ZERO_LOGIN_PROVIDERS
+            else bool((self.settings.get("accounts") or {}).get(which))
+        )
         log("bridge", "own", "debug", f"get_provider -> {which} loggedIn={logged_in}")
         return {"provider": which, "loggedIn": logged_in, "error": self.provider_error}
 
@@ -109,11 +137,15 @@ class ProviderRPC:
         log("bridge", "own", "info", f"{which} logged out")
 
     async def get_account(self) -> dict:
+        if self.settings.get("provider") in ZERO_LOGIN_PROVIDERS:
+            return {}
         # UI callable 返回沿用旧形状(账号字段平铺);失败回空对象,前端按空账号渲染。
         r = await self.provider.request("account")
         return r.data if r.ok else {}
 
     async def _radio_fetch(self, kind: str) -> list[dict]:
+        if kind.startswith("audius_"):
+            return songs_to_items(await audius_provider.radio_fetch(kind))
         r = await self.provider.request("radio_fetch", {"kind": kind})
         if not r.ok:
             code = safe_code(r.error.code) if r.error else "provider_error"
@@ -123,6 +155,12 @@ class ProviderRPC:
 
     async def play_radio(self, kind: str) -> dict:
         # 进电台模式:拉第一批开播。失败带稳定 error code(not_logged_in 等)供前端 i18n
+        if kind.startswith("audius_"):
+            songs = await audius_provider.radio_fetch(kind)
+            if not songs:
+                return {"ok": False, "error": "provider_error"}
+            ok = await self.playback.play_radio(kind, songs_to_items(songs))
+            return {"ok": bool(ok), "error": None if ok else "provider_error"}
         r = await self.provider.request("radio_fetch", {"kind": kind})
         if not r.ok:
             code = safe_code(r.error.code) if r.error else "provider_error"
@@ -212,26 +250,48 @@ class ProviderRPC:
         return {"ok": False, key: [], "error": code}
 
     async def search_songs(self, keyword: str, offset: int = 0) -> dict:
+        which = self.settings.get("provider")
+        if which == "audius":
+            return await audius_provider.search_songs(keyword, offset)
+        if which == "radio":
+            return await radio_provider.search_songs(keyword, offset)
         return await self._list_cmd(
             "search_songs", "songs", extra={"keyword": keyword, "offset": offset}
         )
 
     async def search_playlists(self, keyword: str, offset: int = 0) -> dict:
+        which = self.settings.get("provider")
+        if which == "audius":
+            return await audius_provider.search_playlists(keyword, offset)
+        if which == "radio":
+            return {"ok": True, "playlists": []}
         return await self._list_cmd(
             "search_playlists", "playlists", extra={"keyword": keyword, "offset": offset}
         )
 
     async def search_albums(self, keyword: str, offset: int = 0) -> dict:
+        if self.settings.get("provider") in ZERO_LOGIN_PROVIDERS:
+            return {"ok": True, "albums": []}
         return await self._list_cmd(
             "search_albums", "albums", extra={"keyword": keyword, "offset": offset}
         )
 
     async def search_artists(self, keyword: str, offset: int = 0) -> dict:
+        which = self.settings.get("provider")
+        if which == "audius":
+            return await audius_provider.search_artists(keyword, offset)
+        if which == "radio":
+            return {"ok": True, "artists": []}
         return await self._list_cmd(
             "search_artists", "artists", extra={"keyword": keyword, "offset": offset}
         )
 
     async def search_hot(self) -> dict:
+        which = self.settings.get("provider")
+        if which == "audius":
+            return await audius_provider.search_hot()
+        if which == "radio":
+            return await radio_provider.search_hot()
         # 双 provider 同名命令(qq get_hotkey / ncm search_hot_detail),形状 {keyword,label}
         return await self._list_cmd("search_hot", "keywords", 20)
 
@@ -244,6 +304,8 @@ class ProviderRPC:
         return {"ok": False, "error": code}
 
     async def get_artist_detail(self, artist_id: str) -> dict:
+        if isinstance(artist_id, str) and artist_id.startswith("audius_ar:"):
+            return await audius_provider.get_artist_detail(artist_id)
         return await self._detail_cmd("artist_detail", artist_id)
 
     async def get_album_detail(self, album_id: str) -> dict:
@@ -295,31 +357,85 @@ class ProviderRPC:
         return {"id": cur, "liked": bool(cur) and cur in self.liked_ids}
 
     async def get_lyric(self, mid: str) -> dict:
-        # 透传 provider 归一化歌词;失败回空歌词(前端显示占位,不报错)
+        # Live radio broadcasts have no fixed track lyric timeline
+        if isinstance(mid, str) and mid.startswith("radio:"):
+            return {"word_by_word": False, "lines": []}
+        track = self._find_queue_track(mid) if isinstance(mid, str) else None
+        name = str((track or {}).get("name") or "")
+        singer = str((track or {}).get("singer") or "")
+        duration = int((track or {}).get("duration") or 0)
+
+        # Audius tracks use LRCLIB automatic synced lyrics lookup
+        if isinstance(mid, str) and mid.startswith("audius:"):
+            return await fetch_lrclib_lyric(name, singer, duration)
+
+        # 本地曲目优先尝试读取同目录同名 .lrc 歌词,缺失时回退 LRCLIB
+        if self.settings.get("provider") == "local" or (
+            isinstance(mid, str) and ("/" in mid or "\\" in mid)
+        ):
+            local_lyric = await read_local_lyric(mid)
+            if local_lyric["lines"]:
+                return local_lyric
+            if name:
+                return await fetch_lrclib_lyric(name, singer, duration)
+            return local_lyric
+
+        # 透传 provider 归一化歌词;若为空则回退 LRCLIB 匹配外文歌词
         r = await self.provider.request("lyric", {"id": mid})
+        if r.ok and isinstance(r.data, dict) and r.data.get("lines"):
+            return r.data
+        if name:
+            lrc = await fetch_lrclib_lyric(name, singer, duration)
+            if lrc["lines"]:
+                return lrc
         return r.data if r.ok else {"word_by_word": False, "lines": []}
 
     async def get_recommend(self) -> dict:
+        which = self.settings.get("provider")
+        if which == "audius":
+            return await audius_provider.get_recommend()
+        if which == "radio":
+            return await radio_provider.get_recommend()
         # 推荐页数据(QQ);失败回空列表,UI 渲染可恢复空态
         r = await self.provider.request("recommend")
         return r.data if r.ok else {"playlists": [], "newsongs": []}
 
     async def get_toplists(self) -> dict:
+        which = self.settings.get("provider")
+        if which == "audius":
+            return await audius_provider.get_toplists()
+        if which == "radio":
+            return await radio_provider.get_toplists()
         # 榜单卡列表(Playlist 形状;两端 toplists 同名命令,数量几十一次拉全)
         return await self._list_cmd("toplists", "toplists", 100)
 
     async def get_toplist_songs(self, top_id: str, offset: int = 0) -> dict:
+        if isinstance(top_id, str) and top_id.startswith("audius_"):
+            return await audius_provider.get_toplist_songs(top_id, offset)
+        if isinstance(top_id, str) and top_id.startswith("radio_"):
+            return await radio_provider.get_toplist_songs(top_id, offset)
         return await self._list_cmd(
             "toplist_songs", "songs", extra={"id": top_id, "offset": offset}
         )
 
     async def get_playlist_songs(self, playlist_id: str, offset: int = 0) -> dict:
+        if isinstance(playlist_id, str) and playlist_id.startswith("audius_"):
+            return await audius_provider.get_playlist_songs(playlist_id, offset)
+        if isinstance(playlist_id, str) and playlist_id.startswith("radio_"):
+            return await radio_provider.get_playlist_songs(playlist_id, offset)
         # 歌单曲目,统一 offset 分页(QQ/NCM 同名命令,透传共用;失败经 _list_cmd 落日志)
         return await self._list_cmd(
             "playlist_songs", "songs", extra={"id": playlist_id, "offset": offset}
         )
 
     async def get_discover(self) -> dict:
+        which = self.settings.get("provider")
+        if which == "audius":
+            rec = await audius_provider.get_recommend()
+            return {"playlists": rec.get("playlists", [])}
+        if which == "radio":
+            rec = await radio_provider.get_recommend()
+            return {"playlists": rec.get("playlists", [])}
         # NCM 发现页;失败回空列表
         r = await self.provider.request("discover")
         return r.data if r.ok else {"playlists": []}

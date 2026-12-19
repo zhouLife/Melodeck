@@ -1,5 +1,4 @@
-// 热评视图(NCM):正在播放页 X 键在歌词/热评间切换时挂载。
-// 行:头像 + 昵称/时间 + 内容 + 点赞数。
+// Material You Hot Comments View (NCM NowPlaying X toggle).
 
 import { Focusable, GamepadButton } from "@decky/ui";
 import { useRef } from "react";
@@ -7,11 +6,10 @@ import { FaThumbsUp } from "react-icons/fa";
 
 import { api } from "../api";
 import { fmtCount, t } from "../i18n";
+import { CoverArt } from "../ui/CoverArt";
 import { theme } from "../ui/theme";
 import { unwrapList, useAsync } from "../ui/useAsync";
 
-// 剥离 Steam 字体必然渲染成豆腐块的区段:新世代 emoji(U+1FA00+)、变体选择符、
-// ZWJ、私有区。老 emoji(Steam 有字形)保留;NCM [表情] 括号文本本就按字面显示。
 const stripTofu = (s: string) =>
   s.replace(/[\u{FE0F}\u{200D}\u{E000}-\u{F8FF}\u{1FA00}-\u{1FFFF}]/gu, "");
 
@@ -34,9 +32,8 @@ export function CommentsView({ songId }: { songId: string }) {
     );
   }
   return (
-    // 可聚焦滚动容器:空 onActivate 使 D-pad 右能走进来;onGamepadDirection 上下滚
-    // (返回 true 消费不逃焦),按左返回 false 放行 → 焦点退回左侧控制列
     <Focusable
+      className="dm-scroll"
       onActivate={() => {}}
       ref={boxRef as never}
       {...({
@@ -55,42 +52,47 @@ export function CommentsView({ songId }: { songId: string }) {
         overflowY: "auto",
         display: "flex",
         flexDirection: "column",
-        gap: "0.8rem",
-        paddingRight: "0.5rem",
+        gap: "0.65rem",
+        paddingRight: "0.35rem",
       }}
     >
       {comments.map((c) => (
-        <div key={c.id} style={{ display: "flex", gap: "0.6rem" }}>
-          <img
-            src={c.avatar || undefined}
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: "50%",
-              background: "#333",
-              flexShrink: 0,
-            }}
-            alt=""
-          />
+        <div
+          key={c.id}
+          style={{
+            display: "flex",
+            gap: "0.65rem",
+            padding: "0.65rem 0.75rem",
+            borderRadius: 14,
+            background: theme.surface2,
+            border: `1px solid ${theme.outline}`,
+          }}
+        >
+          <CoverArt src={c.avatar} size={30} radius="50%" kind="artist" />
           <div style={{ minWidth: 0, flexGrow: 1 }}>
-            <div style={{ color: theme.textDim, fontSize: "0.78em" }}>{c.user}</div>
-            <div style={{ color: theme.text, fontSize: "0.92em", lineHeight: 1.45 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+              <span style={{ color: theme.textDim, fontSize: "0.78em", fontWeight: 600 }}>{c.user}</span>
+              {c.likes > 0 && (
+                <span
+                  style={{
+                    color: "var(--md-accent)",
+                    fontSize: "0.72em",
+                    fontWeight: 600,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.3em",
+                    padding: "0.1em 0.5em",
+                    borderRadius: theme.radiusPill,
+                    background: "var(--md-accent-container)",
+                  }}
+                >
+                  <FaThumbsUp /> {fmtCount(c.likes)}
+                </span>
+              )}
+            </div>
+            <div style={{ color: theme.text, fontSize: "0.9em", lineHeight: 1.48, marginTop: "0.25rem" }}>
               {stripTofu(c.content)}
             </div>
-            {c.likes > 0 && (
-              <div
-                style={{
-                  color: theme.textDim,
-                  fontSize: "0.72em",
-                  marginTop: "0.2rem",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "0.3em",
-                }}
-              >
-                <FaThumbsUp /> {fmtCount(c.likes)}
-              </div>
-            )}
           </div>
         </div>
       ))}

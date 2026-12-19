@@ -52,7 +52,7 @@ export function vipText(code: string): string {
   return annual ? t(key as any) + t("vipAnnual") : t(key as any);
 }
 
-export type Provider = null | "qq" | "ncm"; // null = 无
+export type Provider = null | "qq" | "ncm" | "local" | "audius" | "radio"; // null = 无
 export type LoginType = "qq" | "wx"; // 仅 QQ 用(手机QQ / 微信);ncm 忽略
 // 归一化歌曲(bridge/UI 统一用);各 provider 把自己的原始字段映射到这里。
 export type Song = {
@@ -68,7 +68,7 @@ export type Song = {
   media_mid?: string; // 取播放链接(vkey filename)用;网易云不需要
   // ---- 取链提示(可选)----
   max_quality?: QualityHint; // 列表元数据给的这首最高档,随队列项交给 bridge 取链
-  local_path?: string; // QPlayer 本地曲目路径,仅由 Decky bridge 扫描产生
+  local_path?: string; // 本地曲目路径,仅由 Decky bridge 扫描产生
 };
 // 歌曲列表结果通用形状(search / playlist_songs / daily_songs);失败可带稳定 error code 供本地化
 export type SearchResult = { ok: boolean; songs?: Song[]; error?: string };
@@ -241,7 +241,7 @@ export type PlaybackState = {
   player_failed?: boolean; // player 二进制启动失败(#38);挂载回灌兜底,不靠易丢的 emit
 };
 // 电台种类(provider radio_fetch 的 kind 参数)
-export type RadioKind = "qq_guess" | "qq_radar" | "ncm_fm";
+export type RadioKind = "qq_guess" | "qq_radar" | "ncm_fm" | "audius_trending" | "audius_lofi";
 // 队列快照(Y 浮层用);radio 模式 items 只含当前曲(电台未知感,见 docs/design/queue.md §4)
 export type QueueMode = "normal" | "radio";
 export type QueueState = { mode: QueueMode; index: number; items: TrackInfo[] };

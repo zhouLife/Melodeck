@@ -1,0 +1,60 @@
+name: Build Melodeck
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Cargo home
+        uses: actions/cache@v4
+        with:
+          path: target/cargo-home
+          key: holo-cargo-${{ hashFiles('Cargo.lock', 'scripts/rust-build.Dockerfile') }}
+          restore-keys: |
+            holo-cargo-
+
+      - name: Build Rust player and provider
+        run: |
+          bash scripts/build-rust.sh -p player -p provider
+          sudo chown -R "$(id -u):$(id -g)" target
+          python3 scripts/check-binaries.py target/release/player target/release/provider
+
+      - name: Build Decky plugin bundle
+        run: |
+          DECKY_BUILD_SUDO=1 bash scripts/decky-build.sh --build-as-root
+          sudo chown -R "$(id -u):$(id -g)" out
+
+      - name: Package Melodeck.full.zip
+        run: |
+          bash scripts/full-package.sh
+          ls -lh Melodeck.full.zip
+
+      - name: Upload Melodeck.full.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Melodeck.full.zip
+          path: Melodeck.full.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Melodeck.full.zip
+          generate_release_notes: true

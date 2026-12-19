@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-IMAGE=decky-music-rust-builder
+IMAGE=melodeck-rust-builder
 docker build -t "$IMAGE" -f scripts/rust-build.Dockerfile scripts/
 
 # 每个 -p 包单独一次 cargo build:同一次调用里的多个包会合并依赖特性(resolver 2),

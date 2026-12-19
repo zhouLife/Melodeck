@@ -7,10 +7,11 @@ import { NowPlaying } from "../../screens/NowPlaying";
 import { LocalLibrary } from "../../screens/LocalLibrary";
 import { Search } from "../../screens/Search";
 import { AppShell } from "../../ui/AppShell";
+import { PROVIDER_PALETTES } from "../../ui/theme";
 import { MyMusic } from "./MyMusic";
 import { Recommend } from "./Recommend";
 
-const QQ_GREEN = "#31c27c"; // 品牌色:仅 Logo/徽章点缀
+const QQ_GREEN = PROVIDER_PALETTES.qq.accent;
 
 export function QQApp() {
   const { current } = usePlayer();

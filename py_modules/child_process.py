@@ -11,7 +11,7 @@ def BIN(name: str) -> str:
     # 拼出插件 bin/ 下二进制的绝对路径,供 spawn 子进程用。
     # 安装目录运行时才由 DECKY_PLUGIN_DIR 决定,不能写死。
     # 二进制经 remote_binary(正式)或开发期侧载放入 bin/。
-    # 例:BIN("player") → .../decky-music/bin/player
+    # 例:BIN("player") → .../Melodeck/bin/player
     return os.path.join(decky.DECKY_PLUGIN_DIR, "bin", name)
 
 
@@ -20,9 +20,9 @@ def _child_env() -> dict:
     env = audio_environment()
     # provider 持久化自己的设备身份用(QQ 后端的伪造安卓机档案)。不持久化的话每次重启
     # 都是一台新设备,同账号同 IP 冒出大量新设备正是风控特征,见 issue #44。
-    env["DECKY_MUSIC_STATE_DIR"] = decky.DECKY_PLUGIN_SETTINGS_DIR
+    env["MELODECK_STATE_DIR"] = decky.DECKY_PLUGIN_SETTINGS_DIR
     if DEV:
-        env["DECKY_MUSIC_DEBUG"] = "1"  # 子进程据此决定是否发 debug 日志(release 省 IPC)
+        env["MELODECK_DEBUG"] = "1"  # 子进程据此决定是否发 debug 日志(release 省 IPC)
     # glibc 默认按线程数开 malloc arena(最多 8×核数),各自保留空闲内存不还系统;
     # 两个子进程线程都很少,封顶 2 个 arena 能压住常驻内存随时间上涨。
     env["MALLOC_ARENA_MAX"] = "2"

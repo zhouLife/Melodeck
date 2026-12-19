@@ -1,14 +1,18 @@
-# Decky-musiczzz
+# Melodeck
 
-A music plugin for Steam Deck Gaming Mode. It ports QPlayer playback features to Decky Loader.
+A lightweight handheld-first music player plugin for Steam Deck Gaming Mode (Decky Loader), featuring zero-login Local Music, Audius, Radio Browser live radio, LRCLIB automatic synced lyrics, and QQ Music / NetEase Cloud Music.
 
 ## Features
 
-- QQ Music and NetEase Cloud Music.
-- Local music from Steam Deck folders, microSD cards, and NAS folders mounted in SteamOS. Select folders with Decky's native folder picker and add multiple paths.
-- Simplified Chinese and English UI, selected automatically from the system/WebView language.
+- **Standalone Local Music (No login required)**: Play audio from Steam Deck internal storage, microSD cards, and NAS shares mounted in SteamOS. Automatically reads MP3/FLAC/M4A/OGG/WAV tags, duration, embedded/folder cover art, and sibling `.lrc` lyrics, with song/album/artist browsing and quick filtering.
+- **Audius Open Music (No login required)**: Trending playlists, weekly tracks, 10 genre charts, endless Trending/Lo-Fi radio streams, and full search for songs, playlists, and artists.
+- **Radio Browser Global Live Radio (No login required)**: 40k+ live internet radio stations across curated genre packs (Lo-Fi, Synthwave, Game OST, Anime, Jazz, etc.) and regional charts, automatically filtered to Steam Deck-compatible MP3/AAC/OGG/FLAC streams.
+- **LRCLIB Automatic Synced Lyrics**: Zero-key global synced lyrics matching for Audius tracks, local tracks without `.lrc` files, and online tracks missing native lyrics.
+- **QQ Music & NetEase Cloud Music**: QR login, recommendations/discover, Smart Radio/Personal FM, charts, search, playlists, comments, and word-by-word lyrics.
+- **4 Handheld Themes & OLED Burn-In Protection**: Material You Dark, OLED True Black (with 180s pixel-shift orbit), Warm Vinyl (rotating record disc), and Cyber Handheld, plus a QAM mini player and click-through In-Game 2-Line Floating Lyrics.
+- **Simplified Chinese & English UI**: Selected automatically from the SteamOS/WebView system language.
 
-Local tracks currently use file names as titles and do not read embedded tags or cover art. Mount NAS shares in SteamOS before adding their paths. Spotify, Apple Music, Deezer, SoundCloud, and YouTube have not been ported yet.
+Mount NAS shares in SteamOS before adding their paths. Spotify, Apple Music, Deezer, SoundCloud, and YouTube have not been ported yet.
 
 ## Build
 
@@ -21,8 +25,6 @@ DECKY_BUILD_SUDO=0 bash scripts/decky-build.sh --build-as-root
 bash scripts/full-package.sh
 ```
 
-The self-contained installer is `Decky-musiczzz.full.zip`. The Decky CLI archive under `out/` is an intermediate package without the bundled player/provider binaries.
+The self-contained installer is `Melodeck.full.zip`. The Decky CLI archive under `out/` is an intermediate package without the bundled player/provider binaries.
 
-## Credits and license
-
-This port is based on [TIMER-err/qplayer](https://github.com/TIMER-err/qplayer). Its Apache License 2.0 text is included in `LICENSE-QPLAYER.md`. Also see this repository's `LICENSE`.
+Every push to `main` automatically triggers GitHub Actions to compile the Rust services and package `Melodeck.full.zip` (downloadable from the **Actions** workflow artifacts). Pushing a `v*` tag (e.g. `v0.1.0`) automatically publishes `Melodeck.full.zip` as a GitHub Release asset.

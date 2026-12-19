@@ -6,11 +6,12 @@ import { NowPlaying } from "../../screens/NowPlaying";
 import { LocalLibrary } from "../../screens/LocalLibrary";
 import { Search } from "../../screens/Search";
 import { AppShell } from "../../ui/AppShell";
+import { PROVIDER_PALETTES } from "../../ui/theme";
 import { Discover } from "./Discover";
 import { FM } from "./FM";
 import { My } from "./My";
 
-const NCM_RED = "#ec4141"; // 品牌色:仅 Logo/徽章点缀
+const NCM_RED = PROVIDER_PALETTES.ncm.accent;
 
 export function NCMApp() {
   const { current } = usePlayer();

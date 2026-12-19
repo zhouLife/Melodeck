@@ -60,7 +60,7 @@ function GridView<T extends { id: string }>({
   return (
     <WindowedGrid
       items={items}
-      cols={6}
+      cols={5}
       labelHeight={labelHeight}
       onNearBottom={loadMore}
       renderItem={renderCard}

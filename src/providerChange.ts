@@ -12,7 +12,7 @@ export function announceProvider(provider: Provider): void {
       listener(provider);
     } catch (e) {
       // 单个订阅者出错不能挡住其他订阅者,也不能让 QAM 的切源流程抛出
-      console.error("[decky-music] provider listener failed", e);
+      console.error("[melodeck] provider listener failed", e);
     }
   }
 }

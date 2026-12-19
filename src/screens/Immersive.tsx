@@ -1,7 +1,4 @@
-// 沉浸电台播放器(共享骨架):
-// 大封面居中 + 曲名/歌手 + 进度 + 三主操作(红心 / 播放暂停 / 垃圾桶或下一首)。
-// 电台无上一首。Y/X 局部覆盖并同帧改图例(spec 硬规则):Y=红心;X=垃圾桶(NCM)/下一首(QQ)。
-// QQ 智能电台走独立路由(openRadioPage);NCM 私人FM 作页签内容(apps/ncm/FM.tsx)。
+// Material You Dark Handheld Immersive Radio Player (Personal FM / QQ Smart Radio).
 
 import { DialogButton, Focusable, Navigation } from "@decky/ui";
 import { useEffect, useState } from "react";
@@ -12,12 +9,13 @@ import { guard, reportError } from "../errors";
 import { t } from "../i18n";
 import { nextTrack, togglePlay, usePlayer } from "../player/usePlayer";
 import { usePlaybackShortcuts } from "../ui/AppShell";
-import { fmtTime, theme } from "../ui/theme";
+import { CoverArt } from "../ui/CoverArt";
+import { ThemeStyles, paletteStyle } from "../ui/styles";
+import { PROVIDER_PALETTES, fmtTime, theme } from "../ui/theme";
 import { usePlayingTick } from "../ui/usePlayingTick";
 
 export const RADIO_ROUTE = "/music-radio";
 
-// 待启动电台(路由无参;openRadioPage 设置,RadioPage 挂载时消费)
 let pending: { kind: RadioKind; title: string } = { kind: "qq_guess", title: "" };
 
 export function openRadioPage(kind: RadioKind, title: string) {
@@ -25,7 +23,6 @@ export function openRadioPage(kind: RadioKind, title: string) {
   Navigation.Navigate(RADIO_ROUTE);
 }
 
-/** QQ 智能电台独立路由页:挂载时若未处于该电台则启动。B = 原生路由返回。 */
 export function RadioPage() {
   const shortcuts = usePlaybackShortcuts();
   const { kind, title } = pending;
@@ -35,7 +32,6 @@ export function RadioPage() {
     let alive = true;
     (async () => {
       try {
-        // 已在同种电台(返回本页)则不重启;否则启动/切换
         const pb = await api.getPlayback();
         if (pb.queue_mode === "radio" && pb.radio_kind === kind) return;
         const r = await api.playRadio(kind);
@@ -56,19 +52,29 @@ export function RadioPage() {
     };
   }, [kind]);
 
+  const palette =
+    kind === "ncm_fm"
+      ? PROVIDER_PALETTES.ncm
+      : kind.startsWith("audius_")
+        ? PROVIDER_PALETTES.audius
+        : PROVIDER_PALETTES.qq;
+
   return (
     <Focusable
+      className="dm-root"
       {...shortcuts}
       style={{
+        ...paletteStyle(palette),
         height: "100%",
         boxSizing: "border-box",
-        padding: "48px 2rem 44px",
+        padding: "48px 1.5rem 44px",
         background: theme.bg,
         color: theme.text,
         display: "flex",
         overflow: "hidden",
       }}
     >
+      <ThemeStyles />
       {failed ? (
         <div style={{ margin: "auto", color: theme.textDim }}>{t("unavailable")}</div>
       ) : (
@@ -78,14 +84,11 @@ export function RadioPage() {
   );
 }
 
-/** 沉浸播放器主体(填满父容器)。trash=true:X/按钮 = 垃圾桶(NCM FM);否则 = 下一首。 */
 export function Immersive({ title, trash }: { title: string; trash: boolean }) {
   const { current, playing, posSec, wallMs, queueMode } = usePlayer();
-  const [liked, setLiked] = useState(false); // 会话级真实红心态(bridge like_state)
-  // 纯进度显示不需要高频刷新;窗口失焦/隐藏时由 usePlayingTick 暂停更新。
+  const [liked, setLiked] = useState(false);
   const tickRef = usePlayingTick<HTMLDivElement>(playing, 1000);
 
-  // 换曲/重进:拉当前曲红心态点亮(bridge 持有红心集合,启动 / 登录 / 切源后从服务器补种)
   useEffect(() => {
     let alive = true;
     setLiked(false);
@@ -100,7 +103,6 @@ export function Immersive({ title, trash }: { title: string; trash: boolean }) {
     };
   }, [current?.id]);
 
-  // 红心开关:已红心再按 = 取消
   const like = () =>
     guard(async () => {
       const want = !liked;
@@ -126,6 +128,7 @@ export function Immersive({ title, trash }: { title: string; trash: boolean }) {
       onSecondaryButton={forward}
       onSecondaryActionDescription={trash ? t("trash") : t("nextTrack")}
       style={{
+        position: "relative",
         flexGrow: 1,
         minWidth: 0,
         minHeight: 0,
@@ -133,50 +136,103 @@ export function Immersive({ title, trash }: { title: string; trash: boolean }) {
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
-        gap: "0.9rem",
+        gap: "0.85rem",
+        borderRadius: theme.radiusLg,
+        background: theme.surface1,
+        border: `1px solid ${theme.outline}`,
+        overflow: "hidden",
+        padding: "1rem",
+        boxSizing: "border-box",
       }}
     >
-      <div style={{ color: theme.textDim, fontSize: "0.85em" }}>{title}</div>
-      <img
-        src={current.cover || undefined}
+      {current.cover && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            inset: "-20%",
+            backgroundImage: `url(${current.cover})`,
+            backgroundSize: "cover",
+            backgroundPosition: "center",
+            filter: "blur(56px) saturate(1.4)",
+            opacity: 0.24,
+            pointerEvents: "none",
+          }}
+        />
+      )}
+      <div
+        aria-hidden="true"
         style={{
-          width: "min(34vh, 240px)",
-          aspectRatio: "1",
-          borderRadius: theme.radius,
-          objectFit: "cover",
-          background: "#333",
+          position: "absolute",
+          inset: 0,
+          background: "radial-gradient(circle at 50% 35%, rgba(16, 19, 24, 0.35), rgba(16, 19, 24, 0.82) 78%)",
+          pointerEvents: "none",
         }}
-        alt=""
       />
-      <div style={{ textAlign: "center", maxWidth: "70%" }}>
-        <div style={{ color: theme.text, fontSize: "1.25em", fontWeight: 700 }}>{current.name}</div>
-        <div style={{ color: theme.textDim, marginTop: "0.2rem" }}>{current.singer}</div>
+
+      <div
+        style={{
+          position: "relative",
+          zIndex: 1,
+          padding: "0.22rem 0.85rem",
+          borderRadius: theme.radiusPill,
+          background: "var(--md-accent-container)",
+          color: "var(--md-accent)",
+          fontSize: "0.8em",
+          fontWeight: 700,
+        }}
+      >
+        {title}
       </div>
-      <div style={{ width: "min(60%, 420px)" }}>
-        <div style={{ height: 3, background: "rgba(255,255,255,0.12)", borderRadius: 2 }}>
-          <div
-            style={{ width: `${pct}%`, height: "100%", background: theme.accent, borderRadius: 2 }}
-          />
+
+      <CoverArt
+        src={current.cover}
+        radius={22}
+        style={{
+          position: "relative",
+          zIndex: 1,
+          width: "min(33vh, 210px)",
+          aspectRatio: "1",
+          boxShadow: "0 18px 40px rgba(0, 0, 0, 0.5)",
+        }}
+      />
+
+      <div style={{ position: "relative", zIndex: 1, textAlign: "center", maxWidth: "75%" }}>
+        <div style={{ color: theme.text, fontSize: "1.28em", fontWeight: 700 }}>{current.name}</div>
+        <div style={{ color: theme.textDim, fontSize: "0.92em", marginTop: "0.2rem" }}>
+          {current.singer}
+        </div>
+      </div>
+
+      <div style={{ position: "relative", zIndex: 1, width: "min(62%, 400px)" }}>
+        <div className="dm-slider-track">
+          <div className="dm-slider-fill" style={{ width: `${pct}%` }} />
         </div>
         <div
           style={{
+            display: "flex",
+            justifyContent: "space-between",
             color: theme.textDim,
             fontSize: "0.78em",
-            textAlign: "right",
-            marginTop: "0.2rem",
+            fontVariantNumeric: "tabular-nums",
+            marginTop: "0.3rem",
           }}
         >
-          {fmtTime(pos)} / {fmtTime(dur)}
+          <span>{fmtTime(pos)}</span>
+          <span>{fmtTime(dur)}</span>
         </div>
       </div>
-      <Focusable style={{ display: "flex", gap: "0.75rem" }}>
-        <OpBtn onClick={like} active={liked} activeColor="#ec4141">
+
+      <Focusable style={{ position: "relative", zIndex: 1, display: "flex", alignItems: "center", gap: "0.85rem" }}>
+        <OpBtn onClick={like} active={liked} activeColor="#ff6b6b" label={liked ? t("unlike") : t("like")}>
           <FaHeart />
         </OpBtn>
-        <OpBtn onClick={togglePlay} autoFocus>
+        <OpBtn onClick={togglePlay} autoFocus primary label={t("playPause")}>
           {playing ? <FaPause /> : <FaPlay />}
         </OpBtn>
-        <OpBtn onClick={forward}>{trash ? <FaTrash /> : <FaStepForward />}</OpBtn>
+        <OpBtn onClick={forward} label={trash ? t("trash") : t("nextTrack")}>
+          {trash ? <FaTrash /> : <FaStepForward />}
+        </OpBtn>
       </Focusable>
     </Focusable>
   );
@@ -186,27 +242,34 @@ function OpBtn({
   onClick,
   active,
   activeColor,
+  primary = false,
   autoFocus = false,
+  label,
   children,
 }: {
   onClick: () => void;
   active?: boolean;
   activeColor?: string;
-  autoFocus?: boolean; // 沉浸页进入时聚焦主键(Valve nav 原生 prop,经 spread 透传)
+  primary?: boolean;
+  autoFocus?: boolean;
+  label?: string;
   children: React.ReactNode;
 }) {
   return (
     <DialogButton
+      className={`dm-interactive ${primary ? "dm-play-fab" : "dm-media-btn"}`}
+      aria-label={label}
       onClick={onClick}
       {...(autoFocus ? ({ autoFocus: true } as object) : {})}
       style={{
         minWidth: 0,
-        width: 52,
-        height: 52,
+        width: primary ? 56 : 44,
+        height: primary ? 56 : 44,
         padding: 0,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
+        fontSize: primary ? "1.25em" : "1.1em",
         color: active && activeColor ? activeColor : undefined,
       }}
     >

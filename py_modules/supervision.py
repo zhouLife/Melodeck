@@ -9,6 +9,7 @@ from ipc import ConnectionOrigin
 from log import log
 
 PLAYER_CONNECT_TIMEOUT = 5
+PYTHON_PROVIDERS = ("local", "audius", "radio")
 
 
 @dataclass(frozen=True, eq=False)
@@ -141,7 +142,8 @@ class Supervision:
         async with self.provider_lock:
             if which != self.settings.get("provider"):
                 return
-            if which is None:
+            if which is None or which in PYTHON_PROVIDERS:
+                self.provider_error = None
                 self._select(None)
                 return
             alive = self.provider_proc is not None and self.provider_proc.returncode is None

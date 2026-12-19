@@ -1,27 +1,27 @@
-// 歌曲行(共享原语):封面 + 歌名 + VIP 徽标 + 歌手·专辑 + 时长。Focusable(手柄 A 触发)。
-// 搜索结果 / 歌单等列表复用。onMenu:X 键上下文菜单(入队操作),图例随焦点同步。
+// Material You Dark Handheld SongRow: generous 68px touch/gamepad target, live playing state, crisp typography.
 
 import { Focusable } from "@decky/ui";
 
 import { Song } from "../api";
 import { t } from "../i18n";
-import { playQueue } from "../player/usePlayer";
+import { playQueue, usePlayer } from "../player/usePlayer";
+import { EqBars } from "./AppShell";
+import { CoverArt } from "./CoverArt";
 import { openSongMenu } from "./songMenu";
 import { fmtTime, theme } from "./theme";
 
-// 歌曲列表容器样式:纵向滚动、行间距一致(资产/搜索列表与详情页共用)
-export const SONG_ROW_HEIGHT = 64; // 48px cover + 8px padding on each side
-export const SONG_ROW_GAP = 6.4; // 0.4rem at Steam's 16px root
+export const SONG_ROW_HEIGHT = 68;
+export const SONG_ROW_GAP = 6;
 export const songListStyle: React.CSSProperties = {
   display: "flex",
   flexDirection: "column",
   flexGrow: 1,
   minHeight: 0,
   overflowY: "auto",
+  padding: "4px 4px 10px",
+  boxSizing: "border-box",
 };
 
-/** 一列歌曲行:A = 以整列建队并定位该曲(docs/design/queue.md §2),X = 入队菜单。
- *  空/加载态由调用方渲染 —— 列表页居中、详情页贴顶,排版不同不强行统一。 */
 export function SongRows({
   songs,
   queue = songs,
@@ -54,57 +54,78 @@ export function SongRow({
   onClick: () => void;
   onMenu?: () => void;
 }) {
+  const { current, playing } = usePlayer();
+  const isCurrent = !!current && current.id === song.mid;
+
   return (
     <Focusable
+      className="dm-interactive dm-row"
+      data-playing={isCurrent ? "true" : "false"}
       onActivate={onClick}
       onSecondaryButton={onMenu}
       onSecondaryActionDescription={onMenu ? t("moreActions") : undefined}
       style={{
         display: "flex",
         alignItems: "center",
-        gap: "0.75rem",
-        padding: "0.5rem 0.75rem",
-        borderRadius: theme.radius,
+        gap: "0.85rem",
+        padding: "0.55rem 0.85rem",
+        minHeight: SONG_ROW_HEIGHT,
+        boxSizing: "border-box",
       }}
     >
-      <img
-        src={song.cover || undefined}
-        loading="lazy"
-        decoding="async"
-        style={{
-          width: 48,
-          height: 48,
-          borderRadius: theme.radius,
-          objectFit: "cover",
-          background: "#333",
-          flexShrink: 0,
-        }}
-        alt=""
-      />
+      <div style={{ position: "relative", flexShrink: 0 }}>
+        <CoverArt src={song.cover} size={48} radius={10} />
+        {isCurrent && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              borderRadius: 10,
+              background: "rgba(16, 19, 24, 0.58)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <EqBars playing={playing} color="var(--md-accent)" />
+          </div>
+        )}
+      </div>
+
       <div style={{ flexGrow: 1, minWidth: 0 }}>
         <div
           style={{
             display: "flex",
             alignItems: "center",
-            gap: "0.4rem",
+            gap: "0.45rem",
             overflow: "hidden",
             whiteSpace: "nowrap",
             textOverflow: "ellipsis",
           }}
         >
-          <span style={{ color: theme.text, overflow: "hidden", textOverflow: "ellipsis" }}>
+          <span
+            style={{
+              color: isCurrent ? "var(--md-accent)" : theme.text,
+              fontWeight: isCurrent ? 700 : 600,
+              fontSize: "0.96em",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
             {song.name}
           </span>
           {song.vip && (
             <span
               style={{
                 flexShrink: 0,
-                fontSize: "0.65em",
-                lineHeight: 1,
-                padding: "0.15em 0.35em",
-                borderRadius: 3,
-                color: "#2ecc71",
-                border: "1px solid #2ecc71",
+                fontSize: "0.66em",
+                fontWeight: 700,
+                lineHeight: 1.2,
+                padding: "0.14em 0.48em",
+                borderRadius: theme.radiusPill,
+                color: "#6dd58c",
+                background: "rgba(109, 213, 140, 0.14)",
+                border: "1px solid rgba(109, 213, 140, 0.45)",
               }}
             >
               VIP
@@ -114,19 +135,50 @@ export function SongRow({
         <div
           style={{
             color: theme.textDim,
-            fontSize: "0.8em",
+            fontSize: "0.82em",
+            marginTop: "0.15rem",
             overflow: "hidden",
             whiteSpace: "nowrap",
             textOverflow: "ellipsis",
           }}
         >
-          {song.singer}
+          {song.singer || t("localUnknownArtist")}
           {song.album ? ` · ${song.album}` : ""}
         </div>
       </div>
-      <div style={{ color: theme.textDim, fontSize: "0.85em", flexShrink: 0 }}>
-        {fmtTime(song.duration)}
-      </div>
+
+      {song.mid.startsWith("radio:") ? (
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "0.3em",
+            fontSize: "0.7em",
+            fontWeight: 700,
+            padding: "0.18rem 0.55rem",
+            borderRadius: theme.radiusPill,
+            background: isCurrent
+              ? "var(--md-accent)"
+              : "color-mix(in oklab, var(--md-accent) 18%, transparent)",
+            color: isCurrent ? "var(--md-on-accent)" : "var(--md-accent)",
+            flexShrink: 0,
+          }}
+        >
+          ● {t("liveBadge")}
+        </span>
+      ) : (
+        <div
+          style={{
+            color: isCurrent ? "var(--md-accent)" : theme.textDim,
+            fontSize: "0.84em",
+            fontWeight: isCurrent ? 600 : 400,
+            fontVariantNumeric: "tabular-nums",
+            flexShrink: 0,
+          }}
+        >
+          {song.duration > 0 ? fmtTime(song.duration) : "—"}
+        </div>
+      )}
     </Focusable>
   );
 }

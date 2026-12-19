@@ -21,9 +21,10 @@ import { FaMusic } from "react-icons/fa";
 
 import { api } from "./api";
 import { ROUTE } from "./Page";
+import { onProviderChanged } from "./providerChange";
 import { t } from "./i18n";
 
-const ITEM_KEY = "decky-music-menu-item";
+const ITEM_KEY = "melodeck-menu-item";
 const RETRY_MS = 1000;
 // 正常路径只有 1 层包裹;给异常情况留余量,超过即 fail-closed。
 const MAX_RENDER_DEPTH = 8;
@@ -140,9 +141,9 @@ const NullComponent = () => null;
 function isLegacyMenuWrapper(type: unknown): boolean {
   if (typeof type !== "function") return false;
   return (
-    "__deckyMusic" in type &&
-    Boolean(type.__deckyMusic) &&
-    (!("__deckyMusicOriginal" in type) || !type.__deckyMusicOriginal)
+    "__melodeck" in type &&
+    Boolean(type.__melodeck) &&
+    (!("__melodeckOriginal" in type) || !type.__melodeckOriginal)
   );
 }
 
@@ -159,12 +160,16 @@ function fuse(reason?: unknown): void {
   fused = true;
   const at = epoch;
   try {
-    console.warn("[decky-music] menu injection disabled", reason);
+    console.warn("[melodeck] menu injection disabled", reason);
   } catch {
     /* console 不可用也不能影响 UI */
   }
   try {
-    if (timer) {
+    if (offProviderSub) {
+    offProviderSub();
+    offProviderSub = null;
+  }
+  if (timer) {
       clearInterval(timer);
       timer = null;
     }
@@ -233,8 +238,8 @@ function feBoundaryFor(wrapper: LooseFunction, original: LooseFunction): unknown
   const Outer = function (props: Record<string, unknown>) {
     return createElement(MenuBoundary, props);
   };
-  (Outer as unknown as { __deckyMusic?: boolean }).__deckyMusic = true;
-  (Outer as unknown as { __deckyMusicOriginal?: LooseFunction }).__deckyMusicOriginal = original;
+  (Outer as unknown as { __melodeck?: boolean }).__melodeck = true;
+  (Outer as unknown as { __melodeckOriginal?: LooseFunction }).__melodeckOriginal = original;
   return Outer;
 }
 
@@ -270,7 +275,7 @@ function ieWrapperFor(OrigIe: any): any {
     fuse(new Error("legacy menu wrapper"));
     return NullComponent; // 旧 wrapper 无 original 可解,直接断开
   }
-  if ((OrigIe as any).__deckyMusic) return OrigIe; // 绝不再包自己的 wrapper
+  if ((OrigIe as any).__melodeck) return OrigIe; // 绝不再包自己的 wrapper
   const cached = ieWrapperCache.get(OrigIe);
   if (cached) return cached;
   const wrapped = function (this: any, ...args: any[]) {
@@ -287,8 +292,8 @@ function ieWrapperFor(OrigIe: any): any {
       return ret;
     });
   };
-  (wrapped as any).__deckyMusic = true;
-  (wrapped as any).__deckyMusicOriginal = OrigIe;
+  (wrapped as any).__melodeck = true;
+  (wrapped as any).__melodeckOriginal = OrigIe;
   ieWrapperCache.set(OrigIe, wrapped);
   return wrapped;
 }
@@ -296,6 +301,7 @@ function ieWrapperFor(OrigIe: any): any {
 // ---- patch 生命周期 ----
 
 let timer: ReturnType<typeof setInterval> | null = null;
+let offProviderSub: (() => void) | null = null;
 let patched: { fiber: any; original: any } | null = null;
 
 // 已包裹的 fe fiber 仍挂在 React 树上(沿 return 能走到 HostRoot)→ 本轮无事可做。
@@ -304,7 +310,7 @@ let patched: { fiber: any; original: any } | null = null;
 const HOST_ROOT = 3;
 function stillPatched(): boolean {
   const fe = patched?.fiber;
-  if (!fe || !(fe.type as any)?.__deckyMusic || isLegacyMenuWrapper(fe.type)) return false;
+  if (!fe || !(fe.type as any)?.__melodeck || isLegacyMenuWrapper(fe.type)) return false;
   for (let f = fe, n = 0; f && n < 1000; f = f.return, n++) {
     if (f.tag === HOST_ROOT) return true;
   }
@@ -319,7 +325,7 @@ function tryPatch(): void {
     if (!root) return;
     const fe = findFiber(root, isFeFiber);
     if (!fe || typeof fe.type !== "function" || isClassComponent(fe.type)) return;
-    if ((fe.type as any).__deckyMusic) {
+    if ((fe.type as any).__melodeck) {
       if (isLegacyMenuWrapper(fe.type)) {
         fe.type = NullComponent; // 旧 wrapper 无法解链,直接断开,避免继续递归
         if (fe.alternate) fe.alternate.type = NullComponent;
@@ -339,7 +345,7 @@ function tryPatch(): void {
               if (isLegacyMenuWrapper(ieEl.type)) {
                 ieEl.type = NullComponent; // 旧 wrapper 链不可解,直接断开
                 fuse(new Error("legacy menu wrapper"));
-              } else if (!(ieEl.type as any).__deckyMusic) {
+              } else if (!(ieEl.type as any).__melodeck) {
                 ieEl.type = ieWrapperFor(ieEl.type);
               }
             }
@@ -350,8 +356,8 @@ function tryPatch(): void {
         return ret;
       });
     };
-    (wrapped as any).__deckyMusic = true;
-    (wrapped as any).__deckyMusicOriginal = OrigFe;
+    (wrapped as any).__melodeck = true;
+    (wrapped as any).__melodeckOriginal = OrigFe;
     const boundary = feBoundaryFor(wrapped, OrigFe);
     fe.type = boundary;
     if (fe.alternate) fe.alternate.type = boundary;
@@ -374,6 +380,9 @@ export function enableMenuInjection(): void {
   } catch {
     /* 查询失败不影响注入,保持未选源即可 */
   }
+  offProviderSub = onProviderChanged((p) => {
+    providerSelected = !!p;
+  });
   timer = setInterval(tryPatch, RETRY_MS); // 菜单 remount 后需重打,故周期重试
   tryPatch();
 }
@@ -381,6 +390,10 @@ export function enableMenuInjection(): void {
 export function disableMenuInjection(): void {
   epoch++;
   fused = true;
+  if (offProviderSub) {
+    offProviderSub();
+    offProviderSub = null;
+  }
   if (timer) {
     clearInterval(timer);
     timer = null;

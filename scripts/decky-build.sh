@@ -55,7 +55,9 @@ paths = subprocess.check_output(
 ).split(b"\0")
 with open(sys.argv[1], "wb") as manifest:
     for path in dict.fromkeys(paths):
-        if path and (os.path.isfile(path) or os.path.islink(path)):
+        if not path or path.startswith(b".github/"):
+            continue
+        if os.path.isfile(path) or os.path.islink(path):
             manifest.write(path + b"\0")
 PY
 rsync -a --from0 --files-from="$stage_root/files" ./ "$stage/"

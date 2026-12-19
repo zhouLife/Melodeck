@@ -81,16 +81,18 @@ dev_mode
 # superpowers 流程产物(spec/plan),不入库
 docs/superpowers/
 
-# release-cn.sh / full-package.sh 本地运行时产出的整包(构建产物,60MB+)
-Decky.Music.cn.zip
-Decky.Music.full.zip
-QPlayer.Decky.full.zip
-Decky-musiczzz.full.zip
+# full-package.sh 本地运行时产出的整包(构建产物,60MB+)
+*.full.zip
+Melodeck.full.zip
 
 # Development-only material; excluded from the Decky build staging tree.
 .agents/
 .claude/
-.github/
+!.github/
+.github/*
+!.github/workflows/
+.github/workflows/*
+!.github/workflows/*.yml
 docs/
 tests/
 website/

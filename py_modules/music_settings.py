@@ -7,7 +7,7 @@ import os
 import decky
 
 SETTINGS = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
-PROVIDERS = (None, "qq", "ncm")
+PROVIDERS = (None, "qq", "ncm", "local", "audius", "radio")
 PLAY_MODES = ("list_loop", "single_loop", "shuffle")
 QUALITIES = ("standard", "high", "lossless")
 # 列表元数据给的「这首最高能取到哪档」(provider 出,none = 当前账号放不了);其余值一律按未知存空串
@@ -87,7 +87,8 @@ def normalize_settings(value):
         else DEFAULT_QUALITY,
         "queue_mode": queue_mode,
         "radio_type": radio_type
-        if isinstance(radio_type, str) and radio_type in ("qq_guess", "qq_radar", "ncm_fm")
+        if isinstance(radio_type, str)
+        and radio_type in ("qq_guess", "qq_radar", "ncm_fm", "audius_trending", "audius_lofi")
         else None,
         "queue": normalize_queue(data.get("queue") if queue_mode == "normal" else None),
         "accounts": {},

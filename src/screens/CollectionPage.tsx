@@ -1,15 +1,16 @@
-// 歌单/专辑/歌手详情共骨:独立路由全屏框架(与 Page 同规格安全边距)+
-// 封面头(标题/副题/播放全部)+ SongRow 全宽列表。B = Steam 原生路由返回。
-// A 单曲 = 以整列建队定位该曲(docs/design/queue.md §2);X = 入队菜单。
+// Material You Dark Handheld Collection Detail Page (Playlist / Album / Artist / Toplist).
 
 import { DialogButton, Focusable } from "@decky/ui";
+import { FaPlay } from "react-icons/fa";
 
 import { Song } from "../api";
 import { t } from "../i18n";
 import { playQueue } from "../player/usePlayer";
 import { usePlaybackShortcuts } from "../ui/AppShell";
+import { CoverArt } from "../ui/CoverArt";
 import { SONG_ROW_GAP, SONG_ROW_HEIGHT, SongRows, songListStyle } from "../ui/SongRow";
-import { theme } from "../ui/theme";
+import { ThemeStyles, paletteStyle } from "../ui/styles";
+import { PROVIDER_PALETTES, theme } from "../ui/theme";
 import { WindowedList } from "../ui/Windowed";
 
 export function CollectionPage({
@@ -22,69 +23,87 @@ export function CollectionPage({
   loadMore,
 }: {
   cover: string;
-  roundCover?: boolean; // 歌手页头像用圆形
+  roundCover?: boolean;
   title: string;
   subtitle: string;
-  songs: Song[] | null; // null = 加载中
-  empty?: boolean; // 无选中项(未经入口直进路由)
-  loadMore?: () => void; // 分页取数(歌单详情);滚近列表底部触发
+  songs: Song[] | null;
+  empty?: boolean;
+  loadMore?: () => void;
 }) {
   const shortcuts = usePlaybackShortcuts();
-  const coverStyle = {
-    width: 96,
-    height: 96,
-    borderRadius: roundCover ? "50%" : theme.radius,
-    flexShrink: 0,
-  } as const;
 
   return (
     <Focusable
+      className="dm-root"
       {...shortcuts}
       style={{
+        ...paletteStyle(PROVIDER_PALETTES.local),
         height: "100%",
         boxSizing: "border-box",
-        padding: "48px 2rem 44px",
+        padding: "48px 1.5rem 44px",
         background: theme.bg,
         color: theme.text,
         display: "flex",
         flexDirection: "column",
-        gap: "1rem",
+        gap: "0.9rem",
         overflow: "hidden",
       }}
     >
+      <ThemeStyles />
       {empty ? (
         <div style={{ margin: "auto", color: theme.textDim }}>{t("noResults")}</div>
       ) : (
         <>
-          {/* 封面头 */}
-          <div style={{ display: "flex", gap: "1rem", alignItems: "center", flexShrink: 0 }}>
-            <img
-              src={cover || undefined}
-              style={{ ...coverStyle, objectFit: "cover", background: "#333" }}
-              alt=""
+          <div
+            style={{
+              display: "flex",
+              gap: "1rem",
+              alignItems: "center",
+              flexShrink: 0,
+              padding: "0.9rem 1rem",
+              borderRadius: theme.radiusLg,
+              background: theme.surface1,
+              border: `1px solid ${theme.outline}`,
+            }}
+          >
+            <CoverArt
+              src={cover}
+              size={88}
+              radius={roundCover ? "50%" : 14}
+              kind={roundCover ? "artist" : "album"}
             />
             <div style={{ minWidth: 0, flexGrow: 1 }}>
-              <div style={{ color: theme.text, fontWeight: 700, fontSize: "1.15em" }}>{title}</div>
-              <div style={{ color: theme.textDim, fontSize: "0.85em", marginTop: "0.25rem" }}>
+              <div style={{ color: theme.text, fontWeight: 700, fontSize: "1.2em", lineHeight: 1.25 }}>
+                {title}
+              </div>
+              <div style={{ color: theme.textDim, fontSize: "0.86em", marginTop: "0.3rem" }}>
                 {subtitle}
               </div>
             </div>
             <DialogButton
-              // 进入详情页立即取焦(Valve nav 原生 prop,decky 类型未声明,经 spread 透传)
+              className="dm-interactive dm-btn-primary"
               {...({ autoFocus: true } as object)}
               disabled={!songs?.length}
               onClick={() => songs?.length && playQueue(songs, 0)}
-              style={{ minWidth: 0, width: "auto", padding: "0.5em 1.5em", flexShrink: 0 }}
+              style={{
+                minWidth: 0,
+                width: "auto",
+                padding: "0.55rem 1.35rem",
+                flexShrink: 0,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.45rem",
+              }}
             >
-              {t("playAll")}
+              <FaPlay style={{ fontSize: "0.85em" }} />
+              <span>{t("playAll")}</span>
             </DialogButton>
           </div>
 
-          {/* 曲目列表 */}
           {songs === null ? (
-            <div style={{ color: theme.textDim }}>{t("loading")}</div>
+            <div style={{ margin: "auto", color: theme.textDim }}>{t("loading")}</div>
           ) : songs.length === 0 ? (
-            <div style={{ color: theme.textDim }}>{t("noResults")}</div>
+            <div style={{ margin: "auto", color: theme.textDim }}>{t("noResults")}</div>
           ) : (
             <WindowedList
               items={songs}

@@ -1,5 +1,4 @@
-// 二级 Tab(官方库范式):全宽 Tab 行(带计数徽章)+ 全宽内容区。
-// L2/R2 循环切换(顶层已占 L1/R1);Tab 胶囊可聚焦可 A 激活,D-pad 向下进内容区。
+// Material You secondary filter tab strip with L2/R2 handheld trigger keycaps & count badges.
 
 import { Focusable, GamepadButton } from "@decky/ui";
 import { ReactNode } from "react";
@@ -15,7 +14,6 @@ type SecondaryTabsProps = {
 };
 
 export function SecondaryTabs({ tabs, initialFocus = false }: SecondaryTabsProps) {
-  // 与顶层页签同一状态机;二级页签默认不抢初始焦点(L2/R2 切换或 A 选中后才抢)
   const { idx, allowInitialFocus, cycle, select } = useTabCycle(tabs, initialFocus);
 
   return (
@@ -41,8 +39,6 @@ export function SecondaryTabs({ tabs, initialFocus = false }: SecondaryTabsProps
         autoFocusActive={allowInitialFocus}
         onSelect={select}
       />
-      {/* key=当前 tab id:同类型内容组件(如两个 PlaylistGridView)切换时强制重挂,
-          否则 React 复用实例、useEffect 不重跑,内容不刷新 */}
       <div key={tabs[idx].id} style={{ flexGrow: 1, minHeight: 0, minWidth: 0, display: "flex" }}>
         {tabs[idx].content}
       </div>
@@ -59,9 +55,9 @@ type SecondaryTabRowProps = {
 
 function SecondaryTabRow({ tabs, activeId, autoFocusActive, onSelect }: SecondaryTabRowProps) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexShrink: 0 }}>
+    <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexShrink: 0 }}>
       <Chip>L2</Chip>
-      <Focusable style={{ display: "flex", gap: "0.5rem", flexGrow: 1, minWidth: 0 }}>
+      <Focusable style={{ display: "flex", gap: "0.45rem", flexGrow: 1, minWidth: 0 }}>
         {tabs.map((tab) => {
           const active = tab.id === activeId;
           return (
@@ -93,21 +89,33 @@ function SecondaryTabPill({
 }) {
   return (
     <Focusable
+      className="dm-interactive dm-chip"
+      data-active={active ? "true" : "false"}
       onActivate={onActivate}
       {...(autoFocus ? ({ autoFocus: true } as object) : {})}
       style={{
-        padding: "0.2em 0.9em",
-        borderRadius: 999,
+        padding: "0.3rem 0.9rem",
         whiteSpace: "nowrap",
-        background: active ? "#e6e6e6" : "transparent",
-        color: active ? "#0e0e10" : theme.textDim,
-        fontWeight: active ? 600 : 400,
-        fontSize: "0.9em",
+        fontWeight: active ? 700 : 500,
+        fontSize: "0.86em",
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "0.4em",
       }}
     >
-      {tab.title}
+      <span>{tab.title}</span>
       {(tab.count ?? 0) > 0 && (
-        <span style={{ opacity: 0.65, marginLeft: "0.4em", fontSize: "0.85em" }}>{tab.count}</span>
+        <span
+          style={{
+            padding: "0.05em 0.45em",
+            borderRadius: theme.radiusPill,
+            background: active ? "color-mix(in oklab, var(--md-accent) 22%, transparent)" : theme.surface3,
+            fontSize: "0.82em",
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          {tab.count}
+        </span>
       )}
     </Focusable>
   );
