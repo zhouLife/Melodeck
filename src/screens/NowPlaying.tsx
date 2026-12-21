@@ -230,8 +230,13 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
   useEffect(() => commitScrub, []);
 
   const lyric = useAsync<Lyric | null>(
-    () => (current ? api.getLyric(current.id) : Promise.resolve(null)),
-    [current?.id]
+    () =>
+      current
+        ? api
+            .getLyric(current.id, current.name, current.singer, current.duration)
+            .catch(() => ({ word_by_word: false, lines: [] }))
+        : Promise.resolve(null),
+    [current?.id, current?.name, current?.singer, current?.duration]
   );
   const resolvedCover = useResolvedCover(current?.cover);
 

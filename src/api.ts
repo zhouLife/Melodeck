@@ -163,7 +163,10 @@ export const api = {
   searchHot: callable<[], HotSearchResult>("search_hot"),
   getArtistDetail: callable<[artistId: string], ArtistDetailResult>("get_artist_detail"),
   getAlbumDetail: callable<[albumId: string], AlbumDetailResult>("get_album_detail"),
-  getLyric: callable<[mid: string], Lyric>("get_lyric"),
+  getLyric: callable<
+    [mid: string, name?: string, singer?: string, duration?: number],
+    Lyric
+  >("get_lyric"),
   getRecommend: callable<[], RecommendData>("get_recommend"),
   getPlaylistSongs: callable<[playlistId: string, offset: number], SearchResult>(
     "get_playlist_songs"

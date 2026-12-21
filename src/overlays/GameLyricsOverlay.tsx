@@ -38,8 +38,13 @@ export function GameLyricsOverlay() {
   }, []);
 
   const lyric = useAsync<Lyric | null>(
-    () => (enabled && current ? api.getLyric(current.id) : Promise.resolve(null)),
-    [enabled, current?.id]
+    () =>
+      enabled && current
+        ? api
+            .getLyric(current.id, current.name, current.singer, current.duration)
+            .catch(() => ({ word_by_word: false, lines: [] }))
+        : Promise.resolve(null),
+    [enabled, current?.id, current?.name, current?.singer, current?.duration]
   );
 
   if (!enabled || onMusicRoute || !current || !playing) return null;

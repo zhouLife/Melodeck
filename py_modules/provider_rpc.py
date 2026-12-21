@@ -9,7 +9,8 @@ from log import log
 from diagnostics import safe_code, safe_command, safe_event
 import audius_provider
 import radio_provider
-from local_library import read_local_lyric
+from pathlib import Path
+from local_library import read_audio_metadata, read_local_lyric
 from lrclib import fetch_lrclib_lyric
 from queue_items import songs_to_items
 
@@ -356,36 +357,59 @@ class ProviderRPC:
         cur = self.playback.current_id()
         return {"id": cur, "liked": bool(cur) and cur in self.liked_ids}
 
-    async def get_lyric(self, mid: str) -> dict:
+    async def get_lyric(
+        self, mid: str, name: str = "", singer: str = "", duration: int = 0
+    ) -> dict:
         # Live radio broadcasts have no fixed track lyric timeline
         if isinstance(mid, str) and mid.startswith("radio:"):
             return {"word_by_word": False, "lines": []}
         track = self._find_queue_track(mid) if isinstance(mid, str) else None
-        name = str((track or {}).get("name") or "")
-        singer = str((track or {}).get("singer") or "")
-        duration = int((track or {}).get("duration") or 0)
+        q_name = str((track or {}).get("name") or "")
+        q_singer = str((track or {}).get("singer") or "")
+        q_duration = int((track or {}).get("duration") or 0)
 
-        # Audius tracks use LRCLIB automatic synced lyrics lookup
+        # Prefer queue metadata, falling back to args passed by UI (eliminates playQueue race)
+        eff_name = q_name or (str(name).strip() if isinstance(name, str) else "")
+        eff_singer = q_singer or (str(singer).strip() if isinstance(singer, str) else "")
+        try:
+            eff_duration = q_duration or max(0, int(duration or 0))
+        except (TypeError, ValueError):
+            eff_duration = 0
+
+        # Audius tracks use online bilingual / LRCLIB synced lyrics lookup
         if isinstance(mid, str) and mid.startswith("audius:"):
-            return await fetch_lrclib_lyric(name, singer, duration)
+            return await fetch_lrclib_lyric(eff_name, eff_singer, eff_duration)
 
-        # 本地曲目优先尝试读取同目录同名 .lrc 歌词,缺失时回退 LRCLIB
-        if self.settings.get("provider") == "local" or (
+        # Local tracks: prefer sibling .lrc / embedded lyrics, falling back to online lookup
+        is_local = self.settings.get("provider") == "local" or (
             isinstance(mid, str) and ("/" in mid or "\\" in mid)
-        ):
-            local_lyric = await read_local_lyric(mid)
-            if local_lyric["lines"]:
-                return local_lyric
-            if name:
-                return await fetch_lrclib_lyric(name, singer, duration)
-            return local_lyric
+        )
+        if is_local:
+            local_path = Path(mid) if isinstance(mid, str) else None
+            if local_path is not None and (not eff_name or eff_duration <= 0):
+                meta = await asyncio.to_thread(read_audio_metadata, local_path, False)
+                if not eff_name:
+                    eff_name = meta.get("name") or local_path.stem
+                if not eff_singer:
+                    eff_singer = meta.get("singer") or ""
+                if eff_duration <= 0:
+                    eff_duration = int(meta.get("duration") or 0)
 
-        # 透传 provider 归一化歌词;若为空则回退 LRCLIB 匹配外文歌词
+            local_lyric = await read_local_lyric(mid, eff_duration)
+            if local_lyric["lines"] and local_lyric.get("synced", True):
+                return {"word_by_word": False, "lines": local_lyric["lines"]}
+            if eff_name:
+                online = await fetch_lrclib_lyric(eff_name, eff_singer, eff_duration)
+                if online["lines"]:
+                    return online
+            return {"word_by_word": False, "lines": local_lyric["lines"]}
+
+        # Online provider (QQ / NCM): pass through native lyrics, falling back to online lookup
         r = await self.provider.request("lyric", {"id": mid})
         if r.ok and isinstance(r.data, dict) and r.data.get("lines"):
             return r.data
-        if name:
-            lrc = await fetch_lrclib_lyric(name, singer, duration)
+        if eff_name:
+            lrc = await fetch_lrclib_lyric(eff_name, eff_singer, eff_duration)
             if lrc["lines"]:
                 return lrc
         return r.data if r.ok else {"word_by_word": False, "lines": []}

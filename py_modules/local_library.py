@@ -36,7 +36,12 @@ MAX_COVER_BYTES = 15 * 1024 * 1024
 MAX_TAG_READ_BYTES = 20 * 1024 * 1024
 MAX_COVER_BATCH = 24
 
-_LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]")
+_LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_LRC_OFFSET_RE = re.compile(r"\[offset:\s*([+-]?\d+)\s*\]", re.IGNORECASE)
+_LRC_META_RE = re.compile(r"^\[[a-zA-Z]{1,10}:[^\]]*\]\s*$")
+_INLINE_WORD_TIME_RE = re.compile(r"<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>|<\d+,\d+(?:,\d+)?>")
+_TRACK_PREFIX_RE = re.compile(r"^\s*(?:\d{1,2}\s*[-._]\s*)?\d{1,3}\s*[-._\s]+\s*")
+_PLACEHOLDER_ONLY_RE = re.compile(r"^[\s/\\_\-—~～·•….。]+$")
 _VALID_FRAME_ID_RE = re.compile(rb"^[A-Z0-9]{4}$")
 
 _CACHE_LOCK = threading.Lock()
@@ -929,14 +934,366 @@ async def get_local_covers(paths: list[str]) -> dict:
     return await asyncio.to_thread(_get_local_covers_sync, paths)
 
 
+def _decode_id3_full_text(data: bytes, encoding: int) -> str:
+    """Decode multiline ID3 text frames (USLT/TXXX) without stripping internal newlines."""
+    if not data:
+        return ""
+    try:
+        if encoding == 0:
+            raw = data.rstrip(b"\x00")
+            for codec in ("utf-8", "gb18030", "latin-1"):
+                try:
+                    return raw.decode(codec).strip()
+                except UnicodeDecodeError:
+                    continue
+        if encoding == 1:
+            return data.decode("utf-16", errors="replace").rstrip("\x00").strip()
+        if encoding == 2:
+            return data.decode("utf-16-be", errors="replace").rstrip("\x00").strip()
+        if encoding == 3:
+            return data.rstrip(b"\x00").decode("utf-8", errors="replace").strip()
+    except Exception:
+        return ""
+    return ""
+
+
+def _skip_id3_null_term(data: bytes, start: int, encoding: int) -> int:
+    if encoding in (1, 2):
+        p = start
+        while p + 1 < len(data):
+            if data[p] == 0 and data[p + 1] == 0:
+                return p + 2
+            p += 2
+        return -1
+    idx = data.find(b"\x00", start)
+    return (idx + 1) if idx != -1 else -1
+
+
+def _decode_uslt_frame(payload: bytes) -> str:
+    if len(payload) < 5:
+        return ""
+    enc = payload[0]
+    body_start = _skip_id3_null_term(payload, 4, enc)  # skip enc + 3-byte language + desc
+    if body_start < 0 or body_start >= len(payload):
+        return ""
+    return _decode_id3_full_text(payload[body_start:], enc)
+
+
+def _decode_sylt_frame(payload: bytes) -> str:
+    if len(payload) < 7:
+        return ""
+    enc = payload[0]
+    time_fmt = payload[4]
+    if time_fmt != 2:  # 2 = milliseconds
+        return ""
+    pos = _skip_id3_null_term(payload, 6, enc)  # skip enc + lang + time_fmt + content_type + desc
+    if pos < 0:
+        return ""
+    lines: list[str] = []
+    while pos < len(payload):
+        end = _skip_id3_null_term(payload, pos, enc)
+        if end < 0 or end + 4 > len(payload):
+            break
+        raw_text = payload[pos : end - (2 if enc in (1, 2) else 1)]
+        t_ms = struct.unpack(">I", payload[end : end + 4])[0]
+        pos = end + 4
+        text = _decode_id3_full_text(raw_text, enc).replace("\r", " ").replace("\n", " ").strip()
+        if text:
+            mins, rem = divmod(t_ms, 60000)
+            secs, ms = divmod(rem, 1000)
+            lines.append(f"[{mins:02d}:{secs:02d}.{ms:03d}]{text}")
+    return "\n".join(lines)
+
+
+def _pick_better_lyric(current: str, candidate: str) -> str:
+    cand = candidate.strip()
+    if not cand:
+        return current
+    if not current:
+        return cand
+    cur_synced = bool(_LRC_TIME_RE.search(current))
+    cand_synced = bool(_LRC_TIME_RE.search(cand))
+    if cand_synced and not cur_synced:
+        return cand
+    return current
+
+
+def _extract_id3v2_lyric_bytes(raw_tag: bytes, ver_major: int, tag_flags: int) -> str:
+    if not raw_tag:
+        return ""
+    if (tag_flags & 0x80) and ver_major in (2, 3):
+        raw_tag = _deunsync(raw_tag)
+    pos = 0
+    if (tag_flags & 0x40) and ver_major in (3, 4) and len(raw_tag) >= 4:
+        ext_size = (
+            _synchsafe_to_int(raw_tag[:4])
+            if ver_major == 4
+            else struct.unpack(">I", raw_tag[:4])[0]
+        )
+        pos = max(4, ext_size if ver_major == 4 else ext_size + 4)
+
+    best = ""
+    total = len(raw_tag)
+    if ver_major == 2:
+        while pos + 6 <= total:
+            fid = raw_tag[pos : pos + 3]
+            if fid[0] == 0:
+                break
+            fsize = (raw_tag[pos + 3] << 16) | (raw_tag[pos + 4] << 8) | raw_tag[pos + 5]
+            pos += 6
+            if fsize <= 0 or pos + fsize > total:
+                break
+            payload = raw_tag[pos : pos + fsize]
+            pos += fsize
+            if fid == b"ULT":
+                best = _pick_better_lyric(best, _decode_uslt_frame(payload))
+    else:
+        while pos + 10 <= total:
+            fid = raw_tag[pos : pos + 4]
+            if fid[0] == 0:
+                break
+            size_bytes = raw_tag[pos + 4 : pos + 8]
+            frame_flag2 = raw_tag[pos + 9]
+            fsize = (
+                _synchsafe_to_int(size_bytes)
+                if ver_major == 4
+                else struct.unpack(">I", size_bytes)[0]
+            )
+            if ver_major == 4:
+                raw_size = struct.unpack(">I", size_bytes)[0]
+                if fsize != raw_size:
+                    nxt_s = pos + 10 + fsize
+                    nxt_r = pos + 10 + raw_size
+                    s_ok = nxt_s == total or (
+                        nxt_s + 4 <= total
+                        and (raw_tag[nxt_s] == 0 or _VALID_FRAME_ID_RE.match(raw_tag[nxt_s : nxt_s + 4]))
+                    )
+                    r_ok = nxt_r <= total and (
+                        nxt_r == total
+                        or (
+                            nxt_r + 4 <= total
+                            and (raw_tag[nxt_r] == 0 or _VALID_FRAME_ID_RE.match(raw_tag[nxt_r : nxt_r + 4]))
+                        )
+                    )
+                    if not s_ok and r_ok:
+                        fsize = raw_size
+            pos += 10
+            if fsize <= 0 or pos + fsize > total:
+                break
+            payload = raw_tag[pos : pos + fsize]
+            pos += fsize
+            if fid not in (b"USLT", b"SYLT", b"TXXX"):
+                continue
+            if ver_major == 4:
+                if frame_flag2 & 0x02:
+                    payload = _deunsync(payload)
+                if frame_flag2 & 0x01:
+                    if len(payload) <= 4:
+                        continue
+                    payload = payload[4:]
+            if fid == b"SYLT":
+                best = _pick_better_lyric(best, _decode_sylt_frame(payload))
+            elif fid == b"USLT":
+                best = _pick_better_lyric(best, _decode_uslt_frame(payload))
+            elif fid == b"TXXX" and len(payload) > 2:
+                enc = payload[0]
+                val_start = _skip_id3_null_term(payload, 1, enc)
+                if val_start > 1 and val_start < len(payload):
+                    desc = _decode_id3_full_text(payload[1 : val_start - (2 if enc in (1, 2) else 1)], enc).lower()
+                    if desc in ("lyrics", "lyric", "unsyncedlyrics", "syncedlyrics"):
+                        best = _pick_better_lyric(best, _decode_id3_full_text(payload[val_start:], enc))
+    return best
+
+
+def _extract_vorbis_lyric(data: bytes) -> str:
+    pos = 0
+    if len(data) < 8:
+        return ""
+    vendor_len = struct.unpack("<I", data[pos : pos + 4])[0]
+    pos += 4 + vendor_len
+    if pos + 4 > len(data):
+        return ""
+    count = struct.unpack("<I", data[pos : pos + 4])[0]
+    pos += 4
+    best = ""
+    for _ in range(min(count, 512)):
+        if pos + 4 > len(data):
+            break
+        entry_len = struct.unpack("<I", data[pos : pos + 4])[0]
+        pos += 4
+        if pos + entry_len > len(data):
+            break
+        entry = data[pos : pos + entry_len]
+        pos += entry_len
+        eq = entry.find(b"=")
+        if eq <= 0:
+            continue
+        key = entry[:eq].decode("ascii", errors="ignore").upper()
+        if key in ("SYNCEDLYRICS", "LYRICS", "UNSYNCEDLYRICS", "LYRIC"):
+            val = entry[eq + 1 :].decode("utf-8", errors="replace").strip()
+            best = _pick_better_lyric(best, val)
+    return best
+
+
+def _extract_mp4_lyric_atoms(f, start: int, end: int, depth: int = 0) -> str:
+    if depth > 8:
+        return ""
+    pos = start
+    containers = {b"moov", b"udta", b"ilst"}
+    while pos + 8 <= end:
+        f.seek(pos)
+        hdr = f.read(8)
+        if len(hdr) < 8:
+            break
+        size, atom = struct.unpack(">I4s", hdr)
+        header_len = 8
+        if size == 1:
+            ext = f.read(8)
+            if len(ext) < 8:
+                break
+            size = struct.unpack(">Q", ext)[0]
+            header_len = 16
+        elif size == 0:
+            size = end - pos
+        if size < header_len or pos + size > end:
+            break
+        body_start = pos + header_len
+        body_end = pos + size
+        if atom == b"meta":
+            found = _extract_mp4_lyric_atoms(f, body_start + 4, body_end, depth + 1)
+            if found:
+                return found
+        elif atom in containers:
+            found = _extract_mp4_lyric_atoms(f, body_start, body_end, depth + 1)
+            if found:
+                return found
+        elif atom == b"\xa9lyr":
+            f.seek(body_start)
+            sub = f.read(min(body_end - body_start, 256 * 1024))
+            if len(sub) >= 16 and sub[4:8] == b"data":
+                d_size = struct.unpack(">I", sub[:4])[0]
+                return sub[16 : min(len(sub), d_size)].decode("utf-8", errors="replace").strip()
+        pos = body_end
+    return ""
+
+
+def _extract_embedded_lyric(path: Path) -> str:
+    ext = path.suffix.lower()
+    try:
+        with open(path, "rb") as f:
+            if ext in (".mp3", ".aac"):
+                head = f.read(10)
+                if len(head) == 10 and head[:3] == b"ID3":
+                    tag_size = _synchsafe_to_int(head[6:10])
+                    raw_tag = f.read(min(tag_size, MAX_TAG_READ_BYTES))
+                    return _extract_id3v2_lyric_bytes(raw_tag, head[3], head[5])
+            elif ext == ".flac":
+                best = ""
+                magic = f.read(4)
+                if magic[:3] == b"ID3":
+                    f.seek(0)
+                    head = f.read(10)
+                    if len(head) == 10:
+                        tag_size = _synchsafe_to_int(head[6:10])
+                        raw_tag = f.read(min(tag_size, MAX_TAG_READ_BYTES))
+                        best = _extract_id3v2_lyric_bytes(raw_tag, head[3], head[5])
+                        audio_start = 10 + tag_size + (10 if (head[5] & 0x10) else 0)
+                        f.seek(audio_start)
+                        probe = f.read(4096)
+                        flac_idx = probe.find(b"fLaC")
+                        if flac_idx == -1:
+                            return best
+                        f.seek(audio_start + flac_idx + 4)
+                elif magic != b"fLaC":
+                    return ""
+                while True:
+                    hdr = f.read(4)
+                    if len(hdr) < 4:
+                        break
+                    is_last = bool(hdr[0] & 0x80)
+                    block_type = hdr[0] & 0x7F
+                    length = (hdr[1] << 16) | (hdr[2] << 8) | hdr[3]
+                    if block_type == 4 and length <= MAX_TAG_READ_BYTES:
+                        best = _pick_better_lyric(best, _extract_vorbis_lyric(f.read(length)))
+                    else:
+                        f.seek(length, os.SEEK_CUR)
+                    if is_last:
+                        break
+                return best
+            elif ext in (".m4a", ".mp4"):
+                file_size = path.stat().st_size
+                return _extract_mp4_lyric_atoms(f, 0, file_size)
+            elif ext in (".ogg", ".oga"):
+                for pkt in _iter_ogg_packets(f, MAX_TAG_READ_BYTES, max_packets=3):
+                    if pkt.startswith(b"\x03vorbis"):
+                        return _extract_vorbis_lyric(pkt[7:])
+                    if pkt.startswith(b"OpusTags"):
+                        return _extract_vorbis_lyric(pkt[8:])
+            elif ext == ".wav":
+                riff = f.read(12)
+                if len(riff) == 12 and riff[:4] == b"RIFF" and riff[8:12] == b"WAVE":
+                    while True:
+                        ch = f.read(8)
+                        if len(ch) < 8:
+                            break
+                        cid, csize = ch[:4], struct.unpack("<I", ch[4:8])[0]
+                        if cid in (b"ID3 ", b"id3 ") and csize >= 10:
+                            chunk = f.read(min(csize, MAX_TAG_READ_BYTES))
+                            if csize > len(chunk):
+                                f.seek(csize - len(chunk), os.SEEK_CUR)
+                            if chunk[:3] == b"ID3" and len(chunk) >= 10:
+                                found = _extract_id3v2_lyric_bytes(chunk[10:], chunk[3], chunk[5])
+                                if found:
+                                    return found
+                        else:
+                            f.seek(csize, os.SEEK_CUR)
+                        if csize & 1:
+                            f.seek(1, os.SEEK_CUR)
+    except Exception:
+        pass
+    return ""
+
+
+def _plain_to_timed_lines(text: str, duration: int) -> list[dict]:
+    cleaned: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or _LRC_META_RE.match(line) or _PLACEHOLDER_ONLY_RE.match(line):
+            continue
+        cleaned.append(line)
+    if not cleaned:
+        return []
+    total_ms = int((duration if duration and duration > 0 else 180) * 1000)
+    step = total_ms / max(1, len(cleaned))
+    return [
+        {
+            "t_ms": int(round(i * step)),
+            "end_ms": int(round((i + 1) * step)),
+            "text": line,
+        }
+        for i, line in enumerate(cleaned)
+    ]
+
+
 def _parse_lrc_text(text: str) -> list[dict]:
+    if not text:
+        return []
+    offset_ms = 0
+    m_off = _LRC_OFFSET_RE.search(text)
+    if m_off:
+        try:
+            offset_ms = int(m_off.group(1))
+        except ValueError:
+            offset_ms = 0
+
     entries: list[tuple[int, str]] = []
     for raw_line in text.splitlines():
         matches = list(_LRC_TIME_RE.finditer(raw_line))
         if not matches:
             continue
-        lyric_text = _LRC_TIME_RE.sub("", raw_line).strip()
-        if not lyric_text:
+        lyric_text = _LRC_TIME_RE.sub("", raw_line)
+        lyric_text = _INLINE_WORD_TIME_RE.sub("", lyric_text).strip()
+        if not lyric_text or _PLACEHOLDER_ONLY_RE.match(lyric_text):
             continue
         for m in matches:
             mins = int(m.group(1))
@@ -948,11 +1305,21 @@ def _parse_lrc_text(text: str) -> list[dict]:
                 ms = int(frac) * 10
             else:
                 ms = int(frac[:3])
-            entries.append((mins * 60000 + secs * 1000 + ms, lyric_text))
+            t_ms = max(0, mins * 60000 + secs * 1000 + ms - offset_ms)
+            entries.append((t_ms, lyric_text))
     entries.sort(key=lambda item: item[0])
     merged: list[dict] = []
     for t_ms, line_text in entries:
-        if merged and merged[-1]["t_ms"] == t_ms and not merged[-1].get("tr"):
+        if (
+            merged
+            and merged[-1]["t_ms"] == t_ms
+            and not merged[-1].get("tr")
+            and merged[-1]["text"] != line_text
+            and ":" not in merged[-1]["text"]
+            and "：" not in merged[-1]["text"]
+            and ":" not in line_text
+            and "：" not in line_text
+        ):
             merged[-1]["tr"] = line_text
         else:
             merged.append({"t_ms": t_ms, "text": line_text})
@@ -964,30 +1331,86 @@ def _parse_lrc_text(text: str) -> list[dict]:
 parse_lrc_text = _parse_lrc_text
 
 
-def _read_local_lyric_sync(audio_path: str) -> dict:
+def _find_external_lrc(audio_path: Path) -> Path | None:
+    stem_cf = audio_path.stem.casefold()
+    stripped_cf = _TRACK_PREFIX_RE.sub("", audio_path.stem).strip().casefold()
+    dirs = [audio_path.parent]
+    for sub_name in ("lyrics", "lrc", "Lyrics", "LRC"):
+        sub = audio_path.parent / sub_name
+        if sub.is_dir():
+            dirs.append(sub)
+
+    fallback_match: Path | None = None
+    for d in dirs:
+        try:
+            with os.scandir(d) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                            continue
+                        p = Path(entry.path)
+                        if p.suffix.lower() != ".lrc":
+                            continue
+                        e_stem = p.stem.casefold()
+                        if e_stem == stem_cf:
+                            return p
+                        if stripped_cf and e_stem == stripped_cf and fallback_match is None:
+                            fallback_match = p
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return fallback_match
+
+
+def _decode_text_bytes(raw: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-16", "gb18030", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return ""
+
+
+def _read_local_lyric_sync(audio_path: str, duration: int = 0) -> dict:
     try:
         p = Path(audio_path)
-        lrc_path = p.with_suffix(".lrc")
-        if not lrc_path.is_file() or lrc_path.is_symlink():
-            return {"word_by_word": False, "lines": []}
-        raw = lrc_path.read_bytes()[: 256 * 1024]
-        for enc in ("utf-8-sig", "utf-16", "gb18030", "latin-1"):
-            try:
-                text = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        else:
-            return {"word_by_word": False, "lines": []}
-        return {"word_by_word": False, "lines": _parse_lrc_text(text)}
+        plain_fallback = ""
+
+        # 1. External sibling .lrc (case-insensitive, including lyrics/ subfolder)
+        lrc_path = _find_external_lrc(p)
+        if lrc_path is not None:
+            text = _decode_text_bytes(lrc_path.read_bytes()[: 256 * 1024])
+            lines = _parse_lrc_text(text)
+            if lines:
+                return {"word_by_word": False, "synced": True, "lines": lines}
+            if text.strip():
+                plain_fallback = text
+
+        # 2. Embedded lyrics (ID3v2 USLT/SYLT/TXXX, FLAC/OGG LYRICS, M4A ©lyr, WAV ID3)
+        if p.is_file() and not p.is_symlink():
+            embedded = _extract_embedded_lyric(p)
+            if embedded:
+                lines = _parse_lrc_text(embedded)
+                if lines:
+                    return {"word_by_word": False, "synced": True, "lines": lines}
+                if not plain_fallback:
+                    plain_fallback = embedded
+
+        if plain_fallback:
+            timed = _plain_to_timed_lines(plain_fallback, duration)
+            if timed:
+                return {"word_by_word": False, "synced": False, "lines": timed}
+
+        return {"word_by_word": False, "synced": False, "lines": []}
     except OSError:
-        return {"word_by_word": False, "lines": []}
+        return {"word_by_word": False, "synced": False, "lines": []}
 
 
-async def read_local_lyric(audio_path: str) -> dict:
+async def read_local_lyric(audio_path: str, duration: int = 0) -> dict:
     if not isinstance(audio_path, str) or not audio_path:
-        return {"word_by_word": False, "lines": []}
-    return await asyncio.to_thread(_read_local_lyric_sync, audio_path)
+        return {"word_by_word": False, "synced": False, "lines": []}
+    return await asyncio.to_thread(_read_local_lyric_sync, audio_path, int(duration or 0))
 
 
 _SKIP_DIR_NAMES = {
