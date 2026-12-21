@@ -146,7 +146,7 @@ export function LocalLibrary() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function addRoot(initialDir?: string) {
+  async function addRoot() {
     if (roots.length >= MAX_ROOTS) {
       setNotice(t("localFolderLimit"));
       return;
@@ -154,7 +154,7 @@ export function LocalLibrary() {
     try {
       const selected = await openFilePicker(
         FileSelectionType.FOLDER,
-        initialDir || roots[roots.length - 1] || "/home/deck",
+        roots[roots.length - 1] || "/home/deck",
         false,
         true
       );
@@ -402,7 +402,8 @@ export function LocalLibrary() {
         </Focusable>
       </div>
 
-      {/* SteamOS-style Quick Storage Device Pills (Internal Drive + TF/microSD Card) */}
+      {/* SteamOS-style Quick Storage Device Pills (only shown for actually mounted drives) */}
+      {(storages.length > 0 || (songs && songs.length > 0)) && (
       <Focusable
         flow-children="row"
         style={{
@@ -501,35 +502,6 @@ export function LocalLibrary() {
           );
         })}
 
-        {!storages.some((d) => d.kind === "sdcard") && (
-          <Focusable
-            className="dm-interactive"
-            {...tapActivate(() => void addRoot("/run/media"))}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.65rem",
-              padding: "0.48rem 1rem",
-              borderRadius: theme.radiusPill,
-              background: theme.surface2,
-              color: theme.text,
-              border: `1px solid ${theme.outline}`,
-              cursor: "pointer",
-              flexShrink: 0,
-            }}
-          >
-            <FaSdCard style={{ fontSize: "1.22em", color: "var(--md-accent)", flexShrink: 0 }} />
-            <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.24 }}>
-              <span style={{ fontSize: "0.86em", fontWeight: 700, whiteSpace: "nowrap" }}>
-                {guide.tfCardLabel}
-              </span>
-              <span style={{ fontSize: "0.71em", color: theme.textDim, whiteSpace: "nowrap" }}>
-                {guide.tfCardMissing}
-              </span>
-            </div>
-          </Focusable>
-        )}
-
         {songs && songs.length > 0 && (
           <span
             style={{
@@ -543,6 +515,7 @@ export function LocalLibrary() {
           </span>
         )}
       </Focusable>
+      )}
 
       {/* Extra custom folder / NAS chips (storage pill roots are already shown above) */}
       {roots.some((r) => !storages.some((d) => d.path === r)) && (
