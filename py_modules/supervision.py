@@ -155,6 +155,18 @@ class Supervision:
             self._select(which)
             await self._bootstrap_provider(self.selection)
 
+    async def _ensure_provider_process(self) -> bool:
+        """Ensure the Rust provider binary is running (without changing self.selection).
+        Used as a rustls+webpki-roots fallback for local/Audius lyric lookups on SteamOS."""
+        async with self.provider_lock:
+            alive = self.provider_proc is not None and self.provider_proc.returncode is None
+            if alive and self.provider.connected.is_set():
+                return True
+            try:
+                return await self._spawn_provider()
+            except Exception:
+                return False
+
     def _select(self, which: str | None):
         """换音源令牌;切走的旧音源若有在跑的扫码登录,让它在 provider 内收尾。"""
         old = self.selection

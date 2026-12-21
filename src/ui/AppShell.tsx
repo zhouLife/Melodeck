@@ -67,7 +67,7 @@ export function usePlaybackShortcuts() {
   };
 }
 
-export function AppShell({ name, accent, tabs, showBrand = true }: AppShellProps) {
+export function AppShell({ name, tabs, showBrand = true }: AppShellProps) {
   const { idx, allowInitialFocus, cycle, select, cancelInitialFocus } = useTabCycle(tabs);
   const shortcuts = usePlaybackShortcuts();
 
@@ -92,7 +92,6 @@ export function AppShell({ name, accent, tabs, showBrand = true }: AppShellProps
     >
       <AppHeader
         name={name}
-        accent={accent}
         tabs={tabs}
         activeId={tabs[idx].id}
         allowInitialFocus={allowInitialFocus}
@@ -110,7 +109,6 @@ export function AppShell({ name, accent, tabs, showBrand = true }: AppShellProps
 
 type AppHeaderProps = {
   name: string;
-  accent: string;
   tabs: AppTab[];
   activeId: string;
   allowInitialFocus: boolean;
@@ -294,7 +292,6 @@ function HeaderVolume({ wide }: { wide: boolean }) {
 
 function AppHeader({
   name,
-  accent,
   tabs,
   activeId,
   allowInitialFocus,
@@ -328,7 +325,7 @@ function AppHeader({
             flexShrink: 0,
           }}
         >
-          <FaMusic style={{ color: accent, fontSize: "0.8em" }} />
+          <FaMusic style={{ color: "var(--md-accent)", fontSize: "0.8em" }} />
           <span
             style={{
               color: theme.textDim,

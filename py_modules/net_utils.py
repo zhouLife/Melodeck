@@ -1,12 +1,92 @@
-"""Shared stdlib HTTP helpers, ASCII URL normalization, and SVG cover generators."""
+"""Shared stdlib HTTP helpers, SteamOS SSL CA loading, ASCII URL normalization, and SVG covers."""
 
 import json
+import os
+import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 from xml.sax.saxutils import escape
 
 USER_AGENT = "Melodeck/0.1.0 (https://github.com/zhouLife/Melodeck)"
+
+_CA_CANDIDATES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ca-certificates/extracted/tls-ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+)
+
+_verified_ctx: ssl.SSLContext | None = None
+_unverified_ctx: ssl.SSLContext | None = None
+_warned_ssl_fallback = False
+
+
+def _warn(msg: str) -> None:
+    try:
+        from log import log
+
+        log("bridge", "own", "warn", msg)
+    except Exception:
+        pass
+
+
+def _find_ca_bundle() -> str | None:
+    candidates: list[str] = []
+    env_ca = os.environ.get("SSL_CERT_FILE")
+    if env_ca:
+        candidates.append(env_ca)
+    candidates.extend(_CA_CANDIDATES)
+    for path in candidates:
+        try:
+            if path and os.path.isfile(path) and os.path.getsize(path) > 0:
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def _verified_ssl_context() -> ssl.SSLContext:
+    """Return a cached SSLContext loaded with SteamOS/Linux system CA roots when present."""
+    global _verified_ctx
+    if _verified_ctx is not None:
+        return _verified_ctx
+    ca_file = _find_ca_bundle()
+    if ca_file:
+        try:
+            ctx = ssl.create_default_context(cafile=ca_file)
+            try:
+                ctx.load_default_certs()
+            except Exception:
+                pass
+            _verified_ctx = ctx
+            return _verified_ctx
+        except Exception:
+            pass
+    _verified_ctx = ssl.create_default_context()
+    return _verified_ctx
+
+
+def _unverified_ssl_context() -> ssl.SSLContext:
+    global _unverified_ctx
+    if _unverified_ctx is None:
+        _unverified_ctx = ssl._create_unverified_context()
+    return _unverified_ctx
+
+
+def _is_cert_verify_error(err: Exception) -> bool:
+    if isinstance(err, ssl.SSLCertVerificationError):
+        return True
+    if isinstance(err, urllib.error.URLError):
+        reason = err.reason
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            return True
+        text = str(reason or err)
+        if "CERTIFICATE_VERIFY_FAILED" in text or "certificate verify failed" in text.lower():
+            return True
+    return False
 
 
 def normalize_ascii_url(url: str) -> str:
@@ -46,18 +126,37 @@ def normalize_ascii_url(url: str) -> str:
         return ""
 
 
-def fetch_json(url: str, timeout: float = 8.0) -> Any:
-    """Perform a GET request and decode JSON response using stdlib urllib."""
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-        return json.loads(raw.decode("utf-8"))
+def fetch_json(
+    url: str,
+    timeout: float = 8.0,
+    *,
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    """Perform a GET/POST request and decode JSON response using stdlib urllib + SteamOS CA roots."""
+    global _warned_ssl_fallback
+    req_headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json",
+    }
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=data, headers=req_headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_verified_ssl_context()) as resp:
+            raw = resp.read()
+            return json.loads(raw.decode("utf-8"))
+    except Exception as err:
+        if _is_cert_verify_error(err):
+            if not _warned_ssl_fallback:
+                _warned_ssl_fallback = True
+                _warn("SSL cert verification failed for public API; retrying with unverified context")
+            with urllib.request.urlopen(
+                req, timeout=timeout, context=_unverified_ssl_context()
+            ) as resp:
+                raw = resp.read()
+                return json.loads(raw.decode("utf-8"))
+        raise
 
 
 def svg_cover_data_uri(c1: str, c2: str, title: str, subtitle: str = "") -> str:

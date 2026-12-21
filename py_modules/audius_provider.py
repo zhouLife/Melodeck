@@ -3,13 +3,15 @@
 import asyncio
 import random
 import time
+import urllib.error
 import urllib.parse
 from typing import Any
 
 from net_utils import fetch_json, normalize_ascii_url, svg_cover_data_uri
 
 APP_NAME = "Melodeck"
-FALLBACK_HOSTS = (
+AUDIUS_HOSTS = (
+    "https://api.audius.co",
     "https://discoveryprovider.audius.co",
     "https://discoveryprovider2.audius.co",
     "https://discoveryprovider3.audius.co",
@@ -18,6 +20,21 @@ HOST_TTL_SEC = 1800
 
 _cached_host: str = ""
 _cached_host_at: float = 0.0
+
+
+def _log_warn(msg: str) -> None:
+    try:
+        from log import log
+
+        log("bridge", "own", "warn", msg)
+    except Exception:
+        pass
+
+
+def _err_code(err: Exception) -> str:
+    if isinstance(err, (urllib.error.URLError, TimeoutError, OSError)):
+        return "fetch_failed"
+    return "provider_error"
 
 _GENRE_CHARTS: tuple[tuple[str, str, str, str, str], ...] = (
     ("Electronic", "Electronic", "#6366f1", "#312e81", "EDM & Bass"),
@@ -48,40 +65,42 @@ _HOT_TAGS: tuple[str, ...] = (
 )
 
 
+def _discover_hosts_sync() -> list[str]:
+    try:
+        payload = fetch_json("https://api.audius.co", timeout=4.5)
+        hosts = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(hosts, list):
+            return [
+                h.rstrip("/")
+                for h in hosts
+                if isinstance(h, str) and h.startswith("https://")
+            ]
+    except Exception:
+        pass
+    return []
+
+
 def _select_host_sync() -> str:
     global _cached_host, _cached_host_at
     now = time.monotonic()
     if _cached_host and (now - _cached_host_at) < HOST_TTL_SEC:
         return _cached_host
-    try:
-        payload = fetch_json("https://api.audius.co", timeout=6.0)
-        hosts = payload.get("data") if isinstance(payload, dict) else None
-        if isinstance(hosts, list):
-            valid = [
-                h.rstrip("/")
-                for h in hosts
-                if isinstance(h, str) and h.startswith("https://")
-            ]
-            if valid:
-                _cached_host = random.choice(valid)
-                _cached_host_at = now
-                return _cached_host
-    except Exception:
-        pass
-    _cached_host = FALLBACK_HOSTS[0]
+    _cached_host = AUDIUS_HOSTS[0]
     _cached_host_at = now
     return _cached_host
 
 
-def _audius_get_sync(path: str, params: dict[str, Any] | None = None, timeout: float = 8.0) -> Any:
+def _audius_get_sync(path: str, params: dict[str, Any] | None = None, timeout: float = 6.0) -> Any:
     global _cached_host, _cached_host_at
     query = dict(params or {})
     query["app_name"] = APP_NAME
     qs = urllib.parse.urlencode(query)
     first_host = _select_host_sync()
-    candidates = [first_host] + [h for h in FALLBACK_HOSTS if h != first_host]
+    candidates = [first_host] + [h for h in AUDIUS_HOSTS if h != first_host]
+    seen = set(candidates)
     last_err: Exception | None = None
-    for host in candidates[:2]:
+
+    for host in candidates:
         url = f"{host}{path}?{qs}"
         try:
             data = fetch_json(url, timeout=timeout)
@@ -91,7 +110,26 @@ def _audius_get_sync(path: str, params: dict[str, Any] | None = None, timeout: f
             return data
         except Exception as err:
             last_err = err
+            if host == _cached_host:
+                _cached_host = ""
+                _cached_host_at = 0.0
+
+    # If all static hosts failed, try discovering fresh HTTPS nodes from api.audius.co.
+    for host in _discover_hosts_sync():
+        if host in seen:
+            continue
+        seen.add(host)
+        url = f"{host}{path}?{qs}"
+        try:
+            data = fetch_json(url, timeout=timeout)
+            _cached_host = host
+            _cached_host_at = time.monotonic()
+            return data
+        except Exception as err:
+            last_err = err
+
     if last_err:
+        _log_warn(f"audius request failed for {path}: {type(last_err).__name__}: {last_err}")
         raise last_err
     return {}
 
@@ -228,8 +266,8 @@ async def get_toplist_songs(top_id: str, offset: int = 0) -> dict:
             )
         songs = [t for t in (_map_track(x) for x in _data_list(payload)) if t]
         return {"ok": True, "songs": songs[offset : offset + 50]}
-    except Exception:
-        return {"ok": False, "songs": [], "error": "provider_error"}
+    except Exception as err:
+        return {"ok": False, "songs": [], "error": _err_code(err)}
 
 
 async def get_playlist_songs(playlist_id: str, offset: int = 0) -> dict:
@@ -239,8 +277,8 @@ async def get_playlist_songs(playlist_id: str, offset: int = 0) -> dict:
         payload = await asyncio.to_thread(_audius_get_sync, f"/v1/playlists/{safe_pid}/tracks")
         songs = [t for t in (_map_track(x) for x in _data_list(payload)) if t]
         return {"ok": True, "songs": songs[offset : offset + 50]}
-    except Exception:
-        return {"ok": False, "songs": [], "error": "provider_error"}
+    except Exception as err:
+        return {"ok": False, "songs": [], "error": _err_code(err)}
 
 
 async def search_songs(keyword: str, offset: int = 0) -> dict:
@@ -255,8 +293,8 @@ async def search_songs(keyword: str, offset: int = 0) -> dict:
         )
         songs = [t for t in (_map_track(x) for x in _data_list(payload)) if t]
         return {"ok": True, "songs": songs}
-    except Exception:
-        return {"ok": False, "songs": [], "error": "provider_error"}
+    except Exception as err:
+        return {"ok": False, "songs": [], "error": _err_code(err)}
 
 
 async def search_playlists(keyword: str, offset: int = 0) -> dict:
@@ -271,8 +309,8 @@ async def search_playlists(keyword: str, offset: int = 0) -> dict:
         )
         playlists = [p for p in (_map_playlist(x) for x in _data_list(payload)) if p]
         return {"ok": True, "playlists": playlists}
-    except Exception:
-        return {"ok": False, "playlists": [], "error": "provider_error"}
+    except Exception as err:
+        return {"ok": False, "playlists": [], "error": _err_code(err)}
 
 
 async def search_artists(keyword: str, offset: int = 0) -> dict:
@@ -287,8 +325,8 @@ async def search_artists(keyword: str, offset: int = 0) -> dict:
         )
         artists = [a for a in (_map_artist(x) for x in _data_list(payload)) if a]
         return {"ok": True, "artists": artists}
-    except Exception:
-        return {"ok": False, "artists": [], "error": "provider_error"}
+    except Exception as err:
+        return {"ok": False, "artists": [], "error": _err_code(err)}
 
 
 async def search_hot() -> dict:
@@ -316,8 +354,8 @@ async def get_artist_detail(artist_id: str) -> dict:
 
     try:
         return await asyncio.to_thread(_load)
-    except Exception:
-        return {"ok": False, "error": "provider_error"}
+    except Exception as err:
+        return {"ok": False, "error": _err_code(err)}
 
 
 async def radio_fetch(kind: str) -> list[dict]:

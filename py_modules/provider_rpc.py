@@ -357,6 +357,51 @@ class ProviderRPC:
         cur = self.playback.current_id()
         return {"id": cur, "liked": bool(cur) and cur in self.liked_ids}
 
+    async def _lookup_provider_lyric(self, name: str, singer: str, duration: int) -> dict:
+        """Rust-TLS (qq/ncm anonymous) lyric fallback immune to Python SSL issues on SteamOS."""
+        empty = {"word_by_word": False, "lines": []}
+        query = f"{name} {singer}".strip()
+        if not query:
+            return empty
+        if not hasattr(self, "_ensure_provider_process") or not await self._ensure_provider_process():
+            return empty
+        for src in ("ncm", "qq"):
+            try:
+                sr = await self.provider.request(
+                    "search_songs",
+                    {"keyword": query, "limit": 5, "offset": 0},
+                    provider=src,
+                )
+                if not sr.ok or not isinstance(sr.data, dict):
+                    continue
+                songs = sr.data.get("songs") or []
+                if not isinstance(songs, list) or not songs:
+                    continue
+                target_dur = int(duration or 0)
+                best = None
+                for s in songs[:3]:
+                    if not isinstance(s, dict):
+                        continue
+                    mid = str(s.get("mid") or "").strip()
+                    if not mid:
+                        continue
+                    if target_dur > 0:
+                        s_dur = int(s.get("duration") or 0)
+                        if s_dur > 0 and abs(s_dur - target_dur) <= 12:
+                            best = mid
+                            break
+                    if best is None:
+                        best = mid
+                if not best:
+                    continue
+                lr = await self.provider.request("lyric", {"id": best}, provider=src)
+                if lr.ok and isinstance(lr.data, dict) and lr.data.get("lines"):
+                    log("bridge", "own", "info", f"lyric fallback matched via {src} provider")
+                    return lr.data
+            except Exception:
+                continue
+        return empty
+
     async def get_lyric(
         self, mid: str, name: str = "", singer: str = "", duration: int = 0
     ) -> dict:
@@ -376,9 +421,13 @@ class ProviderRPC:
         except (TypeError, ValueError):
             eff_duration = 0
 
-        # Audius tracks use online bilingual / LRCLIB synced lyrics lookup
+        # Audius tracks use online bilingual / LRCLIB synced lyrics lookup (+ Rust provider fallback)
         if isinstance(mid, str) and mid.startswith("audius:"):
-            return await fetch_lrclib_lyric(eff_name, eff_singer, eff_duration)
+            online = await fetch_lrclib_lyric(eff_name, eff_singer, eff_duration)
+            if online.get("lines"):
+                log("bridge", "own", "info", f"audius lyric resolved: {len(online['lines'])} lines")
+                return online
+            return await self._lookup_provider_lyric(eff_name, eff_singer, eff_duration)
 
         # Local tracks: prefer sibling .lrc / embedded lyrics, falling back to online lookup
         is_local = self.settings.get("provider") == "local" or (
@@ -397,11 +446,20 @@ class ProviderRPC:
 
             local_lyric = await read_local_lyric(mid, eff_duration)
             if local_lyric["lines"] and local_lyric.get("synced", True):
+                log("bridge", "own", "info", f"local lyric resolved from file: {len(local_lyric['lines'])} lines")
                 return {"word_by_word": False, "lines": local_lyric["lines"]}
             if eff_name:
                 online = await fetch_lrclib_lyric(eff_name, eff_singer, eff_duration)
                 if online["lines"]:
+                    log("bridge", "own", "info", f"local lyric resolved online: {len(online['lines'])} lines")
                     return online
+                fallback = await self._lookup_provider_lyric(eff_name, eff_singer, eff_duration)
+                if fallback.get("lines"):
+                    return fallback
+            if local_lyric["lines"]:
+                log("bridge", "own", "info", f"local plain lyric resolved: {len(local_lyric['lines'])} lines")
+            else:
+                log("bridge", "own", "info", f"local lyric empty for query={eff_name!r}/{eff_singer!r}")
             return {"word_by_word": False, "lines": local_lyric["lines"]}
 
         # Online provider (QQ / NCM): pass through native lyrics, falling back to online lookup

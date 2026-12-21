@@ -44,6 +44,8 @@ export const STYLE_PRESETS: Record<UiStyle, StyleTokens> = {
     textMuted: "#7d889c",
     outline: "rgba(196, 208, 228, 0.14)",
     outlineStrong: "rgba(196, 208, 228, 0.28)",
+    accentOverride: "#a8c7fa",
+    onAccentOverride: "#062e6f",
     radiusCard: 16,
     ambientOpacity: 0.22,
   },

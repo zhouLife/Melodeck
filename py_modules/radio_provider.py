@@ -1,6 +1,7 @@
 """Radio Browser open global internet radio directory provider (zero login)."""
 
 import asyncio
+import urllib.error
 import urllib.parse
 from collections import OrderedDict
 from typing import Any
@@ -8,14 +9,30 @@ from typing import Any
 from net_utils import fetch_json, normalize_ascii_url, svg_cover_data_uri
 
 MIRRORS = (
-    "https://de1.api.radio-browser.info",
     "https://fi1.api.radio-browser.info",
     "https://at1.api.radio-browser.info",
+    "https://de1.api.radio-browser.info",
 )
 ALLOWED_CODECS = frozenset({"MP3", "AAC", "AAC+", "OGG", "FLAC"})
 URL_CACHE_MAX = 2000
 
 _url_cache: OrderedDict[str, str] = OrderedDict()
+_cached_mirror: str = ""
+
+
+def _log_warn(msg: str) -> None:
+    try:
+        from log import log
+
+        log("bridge", "own", "warn", msg)
+    except Exception:
+        pass
+
+
+def _err_code(err: Exception) -> str:
+    if isinstance(err, (urllib.error.URLError, TimeoutError, OSError)):
+        return "fetch_failed"
+    return "provider_error"
 
 _GENRE_PACKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("lofi", "Lo-Fi", "#0d9488", "#1e293b", "24/7 Chill"),
@@ -68,15 +85,27 @@ def _cache_url(uuid: str, url: str) -> None:
         _url_cache.popitem(last=False)
 
 
-def _radio_get_sync(path: str, params: dict[str, Any] | None = None, timeout: float = 8.0) -> Any:
+def _radio_get_sync(path: str, params: dict[str, Any] | None = None, timeout: float = 5.5) -> Any:
+    global _cached_mirror
     qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+    candidates = (
+        [_cached_mirror] + [m for m in MIRRORS if m != _cached_mirror]
+        if _cached_mirror
+        else list(MIRRORS)
+    )
     last_err: Exception | None = None
-    for base in MIRRORS:
+    for base in candidates:
         try:
-            return fetch_json(f"{base}{path}{qs}", timeout=timeout)
+            data = fetch_json(f"{base}{path}{qs}", timeout=timeout)
+            if base != _cached_mirror:
+                _cached_mirror = base
+            return data
         except Exception as err:
             last_err = err
+            if base == _cached_mirror:
+                _cached_mirror = ""
     if last_err:
+        _log_warn(f"radio request failed for {path}: {type(last_err).__name__}: {last_err}")
         raise last_err
     return []
 
@@ -159,7 +188,7 @@ async def get_recommend() -> dict:
     ]
     try:
         raw = await asyncio.to_thread(
-            _radio_get_sync, "/json/stations/topvote/24", {"hidebroken": "true"}
+            _radio_get_sync, "/json/stations/topvote/24", {"hidebroken": "true", "lastcheckok": "1"}
         )
         newsongs = _map_station_list(raw)[:12]
     except Exception:
@@ -194,6 +223,7 @@ async def _fetch_collection(item_id: str, offset: int = 0) -> dict:
                     "order": "votes",
                     "reverse": "true",
                     "hidebroken": "true",
+                    "lastcheckok": "1",
                     "limit": 50,
                     "offset": off,
                 },
@@ -208,6 +238,7 @@ async def _fetch_collection(item_id: str, offset: int = 0) -> dict:
                     "order": "votes",
                     "reverse": "true",
                     "hidebroken": "true",
+                    "lastcheckok": "1",
                     "limit": 50,
                     "offset": off,
                 },
@@ -216,17 +247,17 @@ async def _fetch_collection(item_id: str, offset: int = 0) -> dict:
             raw = await asyncio.to_thread(
                 _radio_get_sync,
                 "/json/stations/topclick/50",
-                {"hidebroken": "true", "offset": off},
+                {"hidebroken": "true", "lastcheckok": "1", "offset": off},
             )
         else:
             raw = await asyncio.to_thread(
                 _radio_get_sync,
                 "/json/stations/topvote/50",
-                {"hidebroken": "true", "offset": off},
+                {"hidebroken": "true", "lastcheckok": "1", "offset": off},
             )
         return {"ok": True, "songs": _map_station_list(raw)}
-    except Exception:
-        return {"ok": False, "songs": [], "error": "provider_error"}
+    except Exception as err:
+        return {"ok": False, "songs": [], "error": _err_code(err)}
 
 
 async def get_playlist_songs(playlist_id: str, offset: int = 0) -> dict:
@@ -251,6 +282,7 @@ async def search_songs(keyword: str, offset: int = 0) -> dict:
                 "order": "votes",
                 "reverse": "true",
                 "hidebroken": "true",
+                "lastcheckok": "1",
                 "limit": 50,
                 "offset": off,
             },
@@ -265,6 +297,7 @@ async def search_songs(keyword: str, offset: int = 0) -> dict:
                     "order": "votes",
                     "reverse": "true",
                     "hidebroken": "true",
+                    "lastcheckok": "1",
                     "limit": 30,
                 },
             )
@@ -274,8 +307,8 @@ async def search_songs(keyword: str, offset: int = 0) -> dict:
                     seen.add(st["mid"])
                     songs.append(st)
         return {"ok": True, "songs": songs}
-    except Exception:
-        return {"ok": False, "songs": [], "error": "provider_error"}
+    except Exception as err:
+        return {"ok": False, "songs": [], "error": _err_code(err)}
 
 
 async def search_hot() -> dict:

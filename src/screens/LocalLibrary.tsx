@@ -9,7 +9,6 @@ import { DialogButton, Focusable, TextField } from "@decky/ui";
 import { useEffect, useMemo, useState } from "react";
 import {
   FaArrowLeft,
-  FaCheckCircle,
   FaCompactDisc,
   FaFolderOpen,
   FaFolderPlus,
@@ -173,30 +172,33 @@ export function LocalLibrary() {
     }
   }
 
-  const toggleStorageRoot = (dev: StorageDevice) => {
-    if (roots.includes(dev.path)) {
-      const next = roots.filter((item) => item !== dev.path);
-      setRoots(next);
-      setSelectedGroup(null);
-      if (next.length === 0) {
-        cachedSongs = [];
-        cachedRootsKey = "[]";
-        setSongs([]);
-      } else {
-        void scan(next);
-      }
-      return;
-    }
+  async function browseStorageDevice(dev: StorageDevice) {
     if (roots.length >= MAX_ROOTS) {
       setNotice(t("localFolderLimit"));
       return;
     }
-    const next = [...roots, dev.path];
-    setRoots(next);
-    setSelectedGroup(null);
-    setNotice(`${t("localFolderEnabled")}: ${dev.label || guide.internalDriveLabel}`);
-    void scan(next);
-  };
+    try {
+      const selected = await openFilePicker(
+        FileSelectionType.FOLDER,
+        dev.path,
+        false,
+        true
+      );
+      const path = selected.realpath || selected.path;
+      if (!path) return;
+      if (roots.includes(path)) {
+        setNotice(t("localFolderExists"));
+        return;
+      }
+      const next = [...roots, path];
+      setRoots(next);
+      setSelectedGroup(null);
+      setNotice(`${t("localFolderEnabled")}: ${folderLabel(path)}`);
+      void scan(next);
+    } catch {
+      // Closing the native Decky picker is a normal cancel action.
+    }
+  }
 
   const removeRoot = (target: string) => {
     const next = roots.filter((item) => item !== target);
@@ -415,7 +417,11 @@ export function LocalLibrary() {
         }}
       >
         {storages.map((dev) => {
-          const active = roots.includes(dev.path);
+          const normDev = dev.path.replace(/[\\/]+$/, "");
+          const folderCount = roots.filter(
+            (r) => r === normDev || r.startsWith(normDev + "/")
+          ).length;
+          const hasFolders = folderCount > 0;
           const isSd = dev.kind === "sdcard";
           const title =
             dev.kind === "internal"
@@ -429,21 +435,18 @@ export function LocalLibrary() {
             <Focusable
               key={dev.id}
               className="dm-interactive"
-              {...tapActivate(() => toggleStorageRoot(dev))}
-              onSecondaryButton={active ? () => removeRoot(dev.path) : undefined}
-              onSecondaryActionDescription={active ? t("removeFolder") : undefined}
+              {...tapActivate(() => void browseStorageDevice(dev))}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "0.68rem",
                 padding: "0.48rem 1.05rem",
                 borderRadius: theme.radiusPill,
-                background: active ? "#eef1f6" : theme.surface2,
-                color: active ? "#14171f" : theme.text,
-                border: active
-                  ? "1px solid rgba(255, 255, 255, 0.9)"
+                background: theme.surface2,
+                color: theme.text,
+                border: hasFolders
+                  ? "1px solid color-mix(in oklab, var(--md-accent) 55%, var(--md-outline))"
                   : `1px solid ${theme.outline}`,
-                boxShadow: active ? "0 6px 18px rgba(0, 0, 0, 0.32)" : "none",
                 cursor: "pointer",
                 flexShrink: 0,
               }}
@@ -452,7 +455,7 @@ export function LocalLibrary() {
                 <FaSdCard
                   style={{
                     fontSize: "1.25em",
-                    color: active ? "#1e232d" : "var(--md-accent)",
+                    color: "var(--md-accent)",
                     flexShrink: 0,
                   }}
                 />
@@ -460,7 +463,7 @@ export function LocalLibrary() {
                 <FaHdd
                   style={{
                     fontSize: "1.18em",
-                    color: active ? "#1e232d" : theme.textDim,
+                    color: hasFolders ? "var(--md-accent)" : theme.textDim,
                     flexShrink: 0,
                   }}
                 />
@@ -468,7 +471,7 @@ export function LocalLibrary() {
                 <FaServer
                   style={{
                     fontSize: "1.12em",
-                    color: active ? "#1e232d" : "var(--md-accent)",
+                    color: "var(--md-accent)",
                     flexShrink: 0,
                   }}
                 />
@@ -478,19 +481,33 @@ export function LocalLibrary() {
                   style={{
                     display: "flex",
                     alignItems: "center",
-                    gap: "0.35rem",
+                    gap: "0.4rem",
                     fontSize: "0.86em",
                     fontWeight: 700,
                     whiteSpace: "nowrap",
                   }}
                 >
                   <span>{title}</span>
-                  {active && <FaCheckCircle style={{ fontSize: "0.82em", color: "#22a055" }} />}
+                  {hasFolders && (
+                    <span
+                      style={{
+                        fontSize: "0.72em",
+                        fontWeight: 700,
+                        padding: "0.04rem 0.42rem",
+                        borderRadius: theme.radiusPill,
+                        background: "var(--md-accent-container)",
+                        color: "var(--md-accent)",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {folderCount}
+                    </span>
+                  )}
                 </div>
                 <span
                   style={{
                     fontSize: "0.71em",
-                    color: active ? "rgba(20, 23, 31, 0.72)" : theme.textDim,
+                    color: theme.textDim,
                     fontVariantNumeric: "tabular-nums",
                     whiteSpace: "nowrap",
                   }}
@@ -517,8 +534,8 @@ export function LocalLibrary() {
       </Focusable>
       )}
 
-      {/* Extra custom folder / NAS chips (storage pill roots are already shown above) */}
-      {roots.some((r) => !storages.some((d) => d.path === r)) && (
+      {/* Removable selected folder / NAS chips (always show all saved roots so user can remove any) */}
+      {roots.length > 0 && (
         <div
           style={{
             display: "flex",
@@ -528,9 +545,7 @@ export function LocalLibrary() {
             flexWrap: "wrap",
           }}
         >
-          {roots
-            .filter((r) => !storages.some((d) => d.path === r))
-            .map((root) => (
+          {roots.map((root) => (
               <Focusable
                 key={root}
                 className="dm-interactive dm-chip"

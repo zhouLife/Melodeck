@@ -10,15 +10,14 @@
 
 import asyncio
 from collections import OrderedDict
-import json
+from concurrent.futures import ThreadPoolExecutor
 import re
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 
 from local_library import parse_lrc_text
-from net_utils import USER_AGENT, fetch_json
+from net_utils import fetch_json
 
 LRCLIB_BASE = "https://lrclib.net/api"
 NCM_SEARCH_URL = "https://music.163.com/api/search/get"
@@ -26,6 +25,7 @@ NCM_LYRIC_URL = "https://music.163.com/api/song/lyric"
 CACHE_MAX = 128
 NEGATIVE_CACHE_TTL_S = 180.0
 ALIGN_TOLERANCE_MS = 350
+HTTP_TIMEOUT_S = 4.5
 
 _NOISE_RE = re.compile(
     r"\s*[\(\[【（]\s*(?:official\s+(?:audio|video|music\s+video|lyric\s+video|visualizer)|"
@@ -69,21 +69,43 @@ def _clean_candidates(name: str, singer: str) -> list[tuple[str, str]]:
             seen.add(key)
             cands.append((t, a))
 
+    # Inspect title for "Artist - Title" / "Title - Artist" even when singer tag is present
+    # (e.g. title="Train - 50 Ways to Say Goodbye", singer="Train").
+    split_pair: tuple[str, str] | None = None
+    for sep in (" - ", " – ", " — "):
+        if sep in clean_title:
+            left, right = clean_title.split(sep, 1)
+            if left.strip() and right.strip():
+                split_pair = (left.strip(), right.strip())
+                break
+
     if clean_artist:
+        if split_pair is not None:
+            left, right = split_pair
+            art_cf = clean_artist.casefold()
+            if art_cf in left.casefold() or left.casefold() in art_cf:
+                add(right, clean_artist)
+            elif art_cf in right.casefold() or right.casefold() in art_cf:
+                add(left, clean_artist)
         add(clean_title, clean_artist)
         if no_num_title != clean_title:
             add(no_num_title, clean_artist)
+        if split_pair is not None:
+            left, right = split_pair
+            add(right, left)
+            add(left, right)
         add(clean_title, "")
     else:
+        if split_pair is not None:
+            left, right = split_pair
+            add(right, left)
+            add(left, right)
+        elif "-" in clean_title:
+            left, right = clean_title.split("-", 1)
+            if left.strip() and right.strip():
+                add(right.strip(), left.strip())
+                add(left.strip(), right.strip())
         add(clean_title, "")
-        for sep in (" - ", " – ", " — ", "-"):
-            if sep in clean_title:
-                left, right = clean_title.split(sep, 1)
-                if left.strip() and right.strip():
-                    # Support both "Artist - Title" and "Title - Artist"
-                    add(right.strip(), left.strip())
-                    add(left.strip(), right.strip())
-                break
     return cands
 
 
@@ -161,7 +183,7 @@ def _pick_best_lrclib(items: list, duration: int) -> list[dict]:
 def _try_lrclib(candidates: list[tuple[str, str]], dur: int) -> tuple[list[dict], bool]:
     """Return (lines, had_network_error)."""
     had_net_err = False
-    for cand in candidates:
+    for cand in candidates[:3]:
         title, artist = cand
         if artist:
             params: dict[str, str | int] = {"track_name": title, "artist_name": artist}
@@ -169,7 +191,7 @@ def _try_lrclib(candidates: list[tuple[str, str]], dur: int) -> tuple[list[dict]
                 params["duration"] = dur
             url = f"{LRCLIB_BASE}/get?{urllib.parse.urlencode(params)}"
             try:
-                data = fetch_json(url, timeout=6.0)
+                data = fetch_json(url, timeout=HTTP_TIMEOUT_S)
                 lines = _extract_lrclib_lines(data, dur)
                 if lines:
                     return lines, False
@@ -181,7 +203,7 @@ def _try_lrclib(candidates: list[tuple[str, str]], dur: int) -> tuple[list[dict]
         params = {"track_name": title, "artist_name": artist} if artist else {"q": title}
         url = f"{LRCLIB_BASE}/search?{urllib.parse.urlencode(params)}"
         try:
-            results = fetch_json(url, timeout=6.0)
+            results = fetch_json(url, timeout=HTTP_TIMEOUT_S)
             lines = _pick_best_lrclib(results, dur)
             if lines:
                 return lines, False
@@ -212,17 +234,11 @@ def _align_translation(lines: list[dict], trans: list[dict]) -> None:
             j += 1
 
 
-def _ncm_request_json(url: str, data: bytes | None = None, timeout: float = 6.0):
-    headers = {
-        "User-Agent": USER_AGENT,
-        "Referer": "https://music.163.com",
-        "Accept": "application/json",
-    }
+def _ncm_request_json(url: str, data: bytes | None = None, timeout: float = HTTP_TIMEOUT_S):
+    headers = {"Referer": "https://music.163.com"}
     if data is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
-    req = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    return fetch_json(url, timeout=timeout, data=data, headers=headers)
 
 
 def _score_ncm_song(song: dict, title: str, artist: str, dur: int) -> tuple[int, float]:
@@ -249,11 +265,14 @@ def _score_ncm_song(song: dict, title: str, artist: str, dur: int) -> tuple[int,
     return (score, -diff)
 
 
-def _try_ncm_public(candidates: list[tuple[str, str]], dur: int) -> tuple[list[dict], bool]:
-    """Zero-login NetEase public search + bilingual lyric fallback (great for CJK/ACG/J-Pop)."""
+def _try_ncm_public(
+    candidates: list[tuple[str, str]], dur: int
+) -> tuple[list[dict], int, bool]:
+    """Zero-login NetEase public search + bilingual lyric fallback (returns lines, top_score, net_err)."""
     had_net_err = False
     tried_queries: set[str] = set()
-    for title, artist in candidates[:2]:
+    best_fallback: tuple[list[dict], int] = ([], 0)
+    for title, artist in candidates[:3]:
         query = f"{title} {artist}".strip()
         if not query or query.casefold() in tried_queries:
             continue
@@ -262,16 +281,17 @@ def _try_ncm_public(candidates: list[tuple[str, str]], dur: int) -> tuple[list[d
             body = urllib.parse.urlencode(
                 {"s": query, "type": "1", "limit": "5", "offset": "0"}
             ).encode("utf-8")
-            res = _ncm_request_json(NCM_SEARCH_URL, data=body, timeout=6.0)
+            res = _ncm_request_json(NCM_SEARCH_URL, data=body, timeout=HTTP_TIMEOUT_S)
             songs = ((res or {}).get("result") or {}).get("songs") or []
             if not isinstance(songs, list) or not songs:
                 continue
             songs = [s for s in songs if isinstance(s, dict) and s.get("id")]
-            songs.sort(key=lambda s: _score_ncm_song(s, title, artist, dur), reverse=True)
-            for song in songs[:2]:
+            scored = [(s, _score_ncm_song(s, title, artist, dur)[0]) for s in songs]
+            scored.sort(key=lambda pair: _score_ncm_song(pair[0], title, artist, dur), reverse=True)
+            for song, sc in scored[:2]:
                 sid = song["id"]
                 lyric_url = f"{NCM_LYRIC_URL}?os=pc&id={sid}&lv=-1&tv=-1"
-                lres = _ncm_request_json(lyric_url, timeout=6.0)
+                lres = _ncm_request_json(lyric_url, timeout=HTTP_TIMEOUT_S)
                 raw_lrc = ((lres or {}).get("lrc") or {}).get("lyric") or ""
                 if not isinstance(raw_lrc, str) or not raw_lrc.strip():
                     continue
@@ -284,12 +304,16 @@ def _try_ncm_public(candidates: list[tuple[str, str]], dur: int) -> tuple[list[d
                     tr_lines = parse_lrc_text(raw_tr)
                     if tr_lines:
                         _align_translation(lines, tr_lines)
-                return lines, False
+                has_tr = any(ln.get("tr") for ln in lines)
+                if has_tr and sc >= 4:
+                    return lines, sc, False
+                if not best_fallback[0] or sc > best_fallback[1]:
+                    best_fallback = (lines, sc)
         except urllib.error.HTTPError:
             pass
         except Exception:
             had_net_err = True
-    return [], had_net_err
+    return best_fallback[0], best_fallback[1], had_net_err
 
 
 def _cache_get(key: tuple[str, str, int]) -> dict | None:
@@ -328,18 +352,34 @@ def _fetch_lrclib_sync(name: str, singer: str, duration: int = 0) -> dict:
     if cached is not None:
         return cached
 
-    # LRCLIB has full synced lyrics even for copyright-restricted Chinese artists (e.g. Jay Chou),
-    # while NCM public search provides bilingual translations for tracks missing on LRCLIB.
-    order = (_try_lrclib, _try_ncm_public)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ncm_fut = pool.submit(_try_ncm_public, candidates, dur)
+        lrc_fut = pool.submit(_try_lrclib, candidates, dur)
+        ncm_lines, ncm_score, ncm_err = ncm_fut.result()
+        lrc_lines, lrc_err = lrc_fut.result()
 
+    any_net_err = ncm_err or lrc_err
+    ncm_has_tr = any(ln.get("tr") for ln in ncm_lines)
     lines: list[dict] = []
-    any_net_err = False
-    for fetcher in order:
-        found, net_err = fetcher(candidates, dur)
-        any_net_err = any_net_err or net_err
-        if found:
-            lines = found
-            break
+
+    if ncm_lines and (
+        (ncm_has_tr and ncm_score >= 4)
+        or not lrc_lines
+        or (not (singer or "").strip() and ncm_score >= 4)
+    ):
+        lines = ncm_lines
+    elif lrc_lines:
+        lines = lrc_lines
+        if ncm_has_tr and ncm_lines:
+            tr_proxy = [
+                {"t_ms": ln["t_ms"], "text": ln["tr"]}
+                for ln in ncm_lines
+                if ln.get("tr")
+            ]
+            if tr_proxy:
+                _align_translation(lines, tr_proxy)
+    elif ncm_lines:
+        lines = ncm_lines
 
     result = {"word_by_word": False, "lines": lines}
     _cache_put(key, result, confirmed_empty=(not lines and not any_net_err))
