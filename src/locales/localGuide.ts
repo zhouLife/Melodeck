@@ -11,6 +11,10 @@ export type LocalGuideCopy = {
   lyricsCoverHint: string;
   nasTitle: string;
   nasSteps: string[];
+  internalDriveLabel: string;
+  tfCardLabel: string;
+  tfCardMissing: string;
+  storageFreeOf: (free: string, total: string) => string;
 };
 
 const ZH_GUIDE: LocalGuideCopy = {
@@ -27,6 +31,10 @@ const ZH_GUIDE: LocalGuideCopy = {
     "3. NFS 共享：\nsudo mount -t nfs 192.168.1.x:/volume1/Music /home/deck/NAS -o ro,nolock,nofail,_netdev",
     "4. 回到游戏模式点击「浏览并添加文件夹」，选择 /home/deck/NAS 后点击「扫描音乐」（如需开机自动挂载，可写入 /etc/fstab）。",
   ],
+  internalDriveLabel: "内部驱动器",
+  tfCardLabel: "TF / microSD 卡",
+  tfCardMissing: "未检测到 TF 卡 · 点击浏览",
+  storageFreeOf: (free, total) => `${total} 中共有 ${free} 可用`,
 };
 
 const ZH_TW_GUIDE: LocalGuideCopy = {
@@ -43,6 +51,10 @@ const ZH_TW_GUIDE: LocalGuideCopy = {
     "3. NFS 共享：\nsudo mount -t nfs 192.168.1.x:/volume1/Music /home/deck/NAS -o ro,nolock,nofail,_netdev",
     "4. 回到遊戲模式點擊「瀏覽並新增資料夾」，選擇 /home/deck/NAS 後掃描（如需開機自動掛載，可寫入 /etc/fstab）。",
   ],
+  internalDriveLabel: "內部磁碟機",
+  tfCardLabel: "TF / microSD 卡",
+  tfCardMissing: "未偵測到 TF 卡 · 點擊瀏覽",
+  storageFreeOf: (free, total) => `${total} 中共有 ${free} 可用`,
 };
 
 const JA_GUIDE: LocalGuideCopy = {
@@ -59,6 +71,10 @@ const JA_GUIDE: LocalGuideCopy = {
     "3. NFS 共有：\nsudo mount -t nfs 192.168.1.x:/volume1/Music /home/deck/NAS -o ro,nolock,nofail,_netdev",
     "4. ゲームモードに戻り「フォルダを参照して追加」から /home/deck/NAS を選択してスキャンします（自動マウントは /etc/fstab に追記）。",
   ],
+  internalDriveLabel: "内部ドライブ",
+  tfCardLabel: "microSD / TF カード",
+  tfCardMissing: "未検出 · タップして参照",
+  storageFreeOf: (free, total) => `${total} 中 ${free} 空き`,
 };
 
 const EN_GUIDE: LocalGuideCopy = {
@@ -75,6 +91,10 @@ const EN_GUIDE: LocalGuideCopy = {
     "3. NFS share:\nsudo mount -t nfs 192.168.1.x:/volume1/Music /home/deck/NAS -o ro,nolock,nofail,_netdev",
     "4. Return to Game Mode → click \"Browse and add folder\", select /home/deck/NAS, and scan (add to /etc/fstab for auto-mount on boot).",
   ],
+  internalDriveLabel: "Internal Drive",
+  tfCardLabel: "microSD / TF Card",
+  tfCardMissing: "Not detected · Tap to browse",
+  storageFreeOf: (free, total) => `${free} free of ${total}`,
 };
 
 export function getLocalGuide(lang: Lang): LocalGuideCopy {

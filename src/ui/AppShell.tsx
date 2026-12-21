@@ -5,7 +5,16 @@
 //  - Root Focusable binds L1/R1 tab cycling, Start blind play/pause, and Y queue drawer
 
 import { Focusable, GamepadButton } from "@decky/ui";
-import { createContext, PointerEvent as ReactPointerEvent, ReactNode, useContext, useRef, useState } from "react";
+import {
+  createContext,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+  TouchEvent as ReactTouchEvent,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 import { FaMusic, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 
 import { t } from "../i18n";
@@ -113,17 +122,32 @@ function HeaderVolume({ wide }: { wide: boolean }) {
   const { volume } = usePlayer();
   const trackRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
-  const volPct = Math.round(Math.max(0, Math.min(1, volume)) * 100);
+  const lastNonZeroRef = useRef(volume > 0 ? volume : 0.8);
+  const clampedVol = Math.max(0, Math.min(1, volume));
+  const volPct = Math.round(clampedVol * 100);
   const muted = volPct === 0;
+  if (clampedVol > 0) lastNonZeroRef.current = clampedVol;
 
   const applyClientX = (clientX: number) => {
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    setVolume(Math.round(ratio * 20) / 20);
+    const next = Math.round(ratio * 100) / 100;
+    if (next > 0) lastNonZeroRef.current = next;
+    setVolume(next);
+  };
+
+  const toggleMute = () => {
+    if (muted) {
+      setVolume(lastNonZeroRef.current > 0 ? lastNonZeroRef.current : 0.8);
+    } else {
+      lastNonZeroRef.current = clampedVol;
+      setVolume(0);
+    }
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     draggingRef.current = true;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     applyClientX(e.clientX);
@@ -131,62 +155,126 @@ function HeaderVolume({ wide }: { wide: boolean }) {
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current) return;
+    e.stopPropagation();
     applyClientX(e.clientX);
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    e.stopPropagation();
     draggingRef.current = false;
   };
 
+  const onTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 0) return;
+    e.stopPropagation();
+    draggingRef.current = true;
+    applyClientX(e.touches[0].clientX);
+  };
+
+  const onTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (!draggingRef.current || e.touches.length === 0) return;
+    e.stopPropagation();
+    applyClientX(e.touches[0].clientX);
+  };
+
+  const onTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    e.stopPropagation();
+    draggingRef.current = false;
+  };
+
+  const onTrackClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    applyClientX(e.clientX);
+  };
+
   return (
-    <Focusable
-      className="dm-interactive dm-slider dm-slider-compact"
-      aria-label={`${t("volume")} ${volPct}%`}
-      onActivate={() => setVolume(muted ? 0.8 : 0)}
-      {...{
-        onGamepadDirection: (evt: { detail?: { button?: number } }) => {
-          const b = evt?.detail?.button;
-          if (b === GamepadButton.DIR_LEFT) setVolume(volume - 0.05);
-          else if (b === GamepadButton.DIR_RIGHT) setVolume(volume + 0.05);
-          else return false;
-          return true;
-        },
-      }}
+    <div
       style={{
         display: "inline-flex",
         alignItems: "center",
-        gap: "0.55rem",
-        padding: "0.35rem 0.45rem",
+        gap: "0.45rem",
+        padding: "0.2rem 0.35rem",
         borderRadius: theme.radiusPill,
         background: "transparent",
         border: "none",
         flexShrink: 0,
       }}
     >
-      {muted ? (
-        <FaVolumeMute style={{ color: theme.textMuted, fontSize: "0.95em", flexShrink: 0 }} />
-      ) : (
-        <FaVolumeUp style={{ color: theme.textDim, fontSize: "0.95em", flexShrink: 0 }} />
-      )}
-      <div
-        ref={trackRef}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
+      <Focusable
+        className="dm-interactive dm-media-btn"
+        aria-label={t("volume")}
+        {...tapActivate(toggleMute)}
         style={{
-          width: wide ? 156 : 104,
-          padding: "10px 0",
-          margin: "-10px 0",
-          flexShrink: 0,
+          width: 28,
+          height: 28,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: "50%",
           cursor: "pointer",
+          flexShrink: 0,
         }}
       >
-        <div className="dm-slider-track">
-          <div className="dm-slider-fill" style={{ width: `${volPct}%` }} />
-          <div className="dm-slider-thumb" style={{ left: `${volPct}%` }} />
+        {muted ? (
+          <FaVolumeMute style={{ color: theme.textMuted, fontSize: "0.95em" }} />
+        ) : (
+          <FaVolumeUp style={{ color: theme.textDim, fontSize: "0.95em" }} />
+        )}
+      </Focusable>
+
+      <Focusable
+        className="dm-interactive dm-slider dm-slider-compact"
+        aria-label={`${t("volume")} ${volPct}%`}
+        // Keep Focusable in D-pad navigation tree without letting tap release overwrite volume to 0/80%.
+        onActivate={() => {}}
+        {...{
+          onGamepadDirection: (evt: { detail?: { button?: number } }) => {
+            const b = evt?.detail?.button;
+            if (b === GamepadButton.DIR_LEFT) setVolume(Math.max(0, Math.round((clampedVol - 0.05) * 100) / 100));
+            else if (b === GamepadButton.DIR_RIGHT) setVolume(Math.min(1, Math.round((clampedVol + 0.05) * 100) / 100));
+            else return false;
+            return true;
+          },
+        }}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          padding: "0.3rem 0.1rem",
+          borderRadius: theme.radiusPill,
+          background: "transparent",
+          border: "none",
+          flexShrink: 0,
+        }}
+      >
+        <div
+          ref={trackRef}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
+          onTouchEnd={onTouchEnd}
+          onTouchCancel={onTouchEnd}
+          onClick={onTrackClick}
+          style={{
+            width: wide ? 156 : 108,
+            padding: "12px 0",
+            margin: "-12px 0",
+            flexShrink: 0,
+            cursor: "pointer",
+            touchAction: "none",
+          }}
+        >
+          <div className="dm-slider-track">
+            <div className="dm-slider-fill" style={{ width: `${volPct}%` }} />
+            <div className="dm-slider-thumb" style={{ left: `${volPct}%` }} />
+          </div>
         </div>
-      </div>
+      </Focusable>
+
       <span
         style={{
           color: theme.textDim,
@@ -200,7 +288,7 @@ function HeaderVolume({ wide }: { wide: boolean }) {
       >
         {volPct}%
       </span>
-    </Focusable>
+    </div>
   );
 }
 

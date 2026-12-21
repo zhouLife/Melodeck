@@ -38,6 +38,7 @@ import { STYLE_PRESETS, cycleUiStyle, useUiStyle } from "../ui/appearance";
 import { CoverArt } from "../ui/CoverArt";
 import { useResolvedCover } from "../ui/localCover";
 import { activeLineIndex, startedLineIndex } from "../ui/lyricActive";
+import { tapActivate } from "../ui/tapActivate";
 import { fmtTime, theme } from "../ui/theme";
 import { useAsync } from "../ui/useAsync";
 import { usePlayingTick } from "../ui/usePlayingTick";
@@ -216,9 +217,13 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
   const lyricsOnly = stageMode !== "standard";
   const tickRef = usePlayingTick<HTMLDivElement>(playing, pane === "lyric" ? 500 : 1000);
 
-  const cycleStageMode = () => {
+  const toggleFullLyrics = () => {
     setPane("lyric");
-    setStageMode((m) => (m === "standard" ? "full" : m === "full" ? "dual" : "standard"));
+    setStageMode((m) => (m === "standard" ? "full" : m === "full" ? "dual" : "full"));
+  };
+
+  const exitLyricsMode = () => {
+    setStageMode("standard");
   };
 
   useEffect(() => setPane("lyric"), [current?.id]);
@@ -276,6 +281,8 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
       onSecondaryActionDescription={
         comments && !lyricsOnly ? (pane === "lyric" ? t("comments") : t("lyrics")) : undefined
       }
+      onCancelButton={lyricsOnly ? exitLyricsMode : undefined}
+      onCancelActionDescription={lyricsOnly ? t("exitLyricsOnly") : undefined}
       style={{
         position: "relative",
         display: "flex",
@@ -555,15 +562,16 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
               <Focusable
                 className="dm-interactive dm-chip"
                 aria-label={t("playPause")}
-                onActivate={togglePlay}
+                {...tapActivate(togglePlay)}
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  width: 30,
-                  height: 28,
-                  fontSize: "0.78em",
+                  width: 34,
+                  height: 30,
+                  fontSize: "0.82em",
                   color: "var(--md-accent)",
+                  cursor: "pointer",
                 }}
               >
                 {playing ? <FaPause /> : <FaPlay />}
@@ -573,14 +581,15 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
             <Focusable
               className="dm-interactive dm-chip"
               aria-label={t("uiStyle")}
-              onActivate={() => cycleUiStyle()}
+              {...tapActivate(() => cycleUiStyle())}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "0.35rem",
-                padding: "0.2rem 0.6rem",
-                fontSize: "0.76em",
+                padding: "0.26rem 0.65rem",
+                fontSize: "0.78em",
                 fontWeight: 600,
+                cursor: "pointer",
               }}
             >
               <FaPalette style={{ color: "var(--md-accent)" }} />
@@ -589,33 +598,49 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
 
             <Focusable
               className="dm-interactive dm-chip"
-              data-active={lyricsOnly ? "true" : "false"}
+              data-active={stageMode === "dual" ? "true" : "false"}
               aria-label={
                 stageMode === "standard"
                   ? t("lyricsOnly")
                   : stageMode === "full"
                     ? t("dualLineMode")
-                    : t("standardMode")
+                    : t("lyricsOnly")
               }
-              onActivate={cycleStageMode}
+              {...tapActivate(toggleFullLyrics)}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "0.35rem",
-                padding: "0.2rem 0.65rem",
-                fontSize: "0.76em",
+                padding: "0.26rem 0.7rem",
+                fontSize: "0.78em",
                 fontWeight: 600,
+                cursor: "pointer",
               }}
             >
-              {stageMode === "standard" ? <FaExpand /> : <FaCompress />}
-              <span>
-                {stageMode === "standard"
-                  ? t("lyricsOnly")
-                  : stageMode === "full"
-                    ? t("dualLineMode")
-                    : t("standardMode")}
-              </span>
+              <FaExpand />
+              <span>{stageMode === "full" ? t("dualLineMode") : t("lyricsOnly")}</span>
             </Focusable>
+
+            {lyricsOnly && (
+              <Focusable
+                className="dm-interactive dm-btn-primary"
+                aria-label={t("exitLyricsOnly")}
+                autoFocus
+                {...tapActivate(exitLyricsMode)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "0.35rem",
+                  padding: "0.26rem 0.78rem",
+                  fontSize: "0.78em",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                <FaCompress />
+                <span>{t("exitLyricsOnly")}</span>
+              </Focusable>
+            )}
           </Focusable>
         </div>
 
@@ -623,7 +648,7 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
           {pane === "comments" && current && !lyricsOnly ? (
             <CommentsView songId={current.id} />
           ) : stageMode === "dual" ? (
-            <DualLineLyricView lyric={lyric} posMs={posMs} />
+            <DualLineLyricView lyric={lyric} posMs={posMs} onExit={exitLyricsMode} />
           ) : (
             <LyricView lyric={lyric} posMs={posMs} focusedStage={lyricsOnly} />
           )}
@@ -634,13 +659,29 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
 }
 
 // Minimal 2-Line Lyric Stage (Current Line + Next Line) with built-in OLED anti-burn-in pixel shift
-function DualLineLyricView({ lyric, posMs }: { lyric: Lyric | null; posMs: number }) {
+function DualLineLyricView({
+  lyric,
+  posMs,
+  onExit,
+}: {
+  lyric: Lyric | null;
+  posMs: number;
+  onExit: () => void;
+}) {
   const lines = lyric?.lines ?? [];
   if (!lyric) {
     return <div style={{ margin: "auto", color: "var(--md-on-surface-variant)" }}>{t("loading")}</div>;
   }
   if (lines.length === 0) {
-    return <div style={{ margin: "auto", color: "var(--md-on-surface-variant)" }}>{t("noLyric")}</div>;
+    return (
+      <Focusable
+        {...tapActivate(onExit)}
+        onOKActionDescription={t("exitLyricsOnly")}
+        style={{ margin: "auto", color: "var(--md-on-surface-variant)", padding: "1rem 2rem", cursor: "pointer" }}
+      >
+        {t("noLyric")}
+      </Focusable>
+    );
   }
   const active = activeLineIndex(lines, posMs);
   const anchor = active >= 0 ? active : startedLineIndex(lines, posMs);
@@ -649,8 +690,10 @@ function DualLineLyricView({ lyric, posMs }: { lyric: Lyric | null; posMs: numbe
   const next = lines[idx + 1];
 
   return (
-    <div
+    <Focusable
       className="dm-oled-shift"
+      {...tapActivate(onExit)}
+      onOKActionDescription={t("exitLyricsOnly")}
       style={{
         flexGrow: 1,
         display: "flex",
@@ -660,6 +703,7 @@ function DualLineLyricView({ lyric, posMs }: { lyric: Lyric | null; posMs: numbe
         gap: "1.45rem",
         padding: "1rem 2rem",
         textAlign: "center",
+        cursor: "pointer",
       }}
     >
       <div style={{ maxWidth: "92%" }}>
@@ -693,7 +737,7 @@ function DualLineLyricView({ lyric, posMs }: { lyric: Lyric | null; posMs: numbe
           )}
         </div>
       )}
-    </div>
+    </Focusable>
   );
 }
 
@@ -743,9 +787,22 @@ function LyricView({
       className={`dm-scroll${empty ? "" : " dm-lyrics-scroll"}`}
       onButtonDown={(evt) => {
         const b = evt?.detail?.button;
-        if (b !== GamepadButton.DIR_UP && b !== GamepadButton.DIR_DOWN) return;
-        manualUntil.current = Date.now() + MANUAL_SCROLL_HOLD_MS;
-        boxRef.current?.scrollBy({ top: b === GamepadButton.DIR_UP ? -110 : 110 });
+        const box = boxRef.current;
+        if (!box) return;
+        if (b === GamepadButton.DIR_UP) {
+          // Let DIR_UP escape to the header Exit pill when already scrolled to the top.
+          if (box.scrollTop <= 4) return;
+          manualUntil.current = Date.now() + MANUAL_SCROLL_HOLD_MS;
+          box.scrollBy({ top: -110 });
+          evt.preventDefault?.();
+          evt.stopPropagation?.();
+        } else if (b === GamepadButton.DIR_DOWN) {
+          if (box.scrollTop + box.clientHeight >= box.scrollHeight - 4) return;
+          manualUntil.current = Date.now() + MANUAL_SCROLL_HOLD_MS;
+          box.scrollBy({ top: 110 });
+          evt.preventDefault?.();
+          evt.stopPropagation?.();
+        }
       }}
       ref={boxRef as never}
       aria-label={t("lyrics")}

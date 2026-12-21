@@ -10,7 +10,14 @@ import {
   PanelSectionRow,
   ToggleField,
 } from "@decky/ui";
-import { useEffect, useState } from "react";
+import {
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  TouchEvent as ReactTouchEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   FaBroadcastTower,
   FaCompactDisc,
@@ -21,6 +28,7 @@ import {
   FaPlay,
   FaStepBackward,
   FaStepForward,
+  FaVolumeMute,
   FaVolumeUp,
   FaWaveSquare,
 } from "react-icons/fa";
@@ -59,6 +67,7 @@ import {
   useUiStyle,
 } from "./ui/appearance";
 import { ThemeStyles } from "./ui/styles";
+import { tapActivate } from "./ui/tapActivate";
 import { PROVIDER_PALETTES, fmtTime, theme } from "./ui/theme";
 import { usePlayingTick } from "./ui/usePlayingTick";
 
@@ -91,6 +100,9 @@ function fmtBytes(n: number): string {
 function QamMiniPlayer() {
   const { current, playing, posSec, wallMs, queueMode, volume } = usePlayer();
   const tickRef = usePlayingTick<HTMLDivElement>(playing, 1000);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const draggingRef = useRef(false);
+  const lastNonZeroRef = useRef(volume > 0 ? volume : 0.8);
 
   if (!current || !current.name) return null;
 
@@ -98,7 +110,27 @@ function QamMiniPlayer() {
   const isLive = current.id.startsWith("radio:");
   const pos = Math.min(playing ? posSec + (Date.now() - wallMs) / 1000 : posSec, dur || Infinity);
   const pct = isLive ? 100 : dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
-  const volPct = Math.round(Math.max(0, Math.min(1, volume)) * 100);
+  const clampedVol = Math.max(0, Math.min(1, volume));
+  const volPct = Math.round(clampedVol * 100);
+  const muted = volPct === 0;
+  if (clampedVol > 0) lastNonZeroRef.current = clampedVol;
+
+  const applyClientX = (clientX: number) => {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const next = Math.round(ratio * 100) / 100;
+    if (next > 0) lastNonZeroRef.current = next;
+    setVolume(next);
+  };
+
+  const toggleMute = () => {
+    if (muted) setVolume(lastNonZeroRef.current > 0 ? lastNonZeroRef.current : 0.8);
+    else {
+      lastNonZeroRef.current = clampedVol;
+      setVolume(0);
+    }
+  };
 
   return (
     <PanelSection title={playing ? t("qamMiniPlaying") : t("qamMiniPaused")}>
@@ -216,31 +248,97 @@ function QamMiniPlayer() {
             </DialogButton>
           </Focusable>
 
-          {/* In-game music mix volume slider right in QAM (D-pad LEFT/RIGHT adjusts by 5%) */}
-          <Focusable
-            className="dm-interactive dm-slider dm-slider-compact"
-            aria-label={`${t("volume")} ${volPct}%`}
-            onActivate={() => setVolume(volume > 0 ? 0 : 0.8)}
-            {...{
-              onGamepadDirection: (evt: { detail?: { button?: number } }) => {
-                const b = evt?.detail?.button;
-                if (b === GamepadButton.DIR_LEFT) setVolume(volume - 0.05);
-                else if (b === GamepadButton.DIR_RIGHT) setVolume(volume + 0.05);
-                else return false;
-                return true;
-              },
-            }}
-            style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.2rem 0.1rem 0" }}
-          >
-            <FaVolumeUp style={{ color: theme.textDim, fontSize: "0.82em", flexShrink: 0 }} />
-            <div className="dm-slider-track" style={{ flexGrow: 1 }}>
-              <div className="dm-slider-fill" style={{ width: `${volPct}%` }} />
-              <div className="dm-slider-thumb" style={{ left: `${volPct}%` }} />
-            </div>
+          {/* In-game music mix volume slider right in QAM (speaker toggles mute, track drags 0–100%, D-pad ±5%) */}
+          <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.2rem 0.1rem 0" }}>
+            <Focusable
+              className="dm-interactive dm-media-btn"
+              aria-label={t("volume")}
+              {...tapActivate(toggleMute)}
+              style={{
+                width: 24,
+                height: 24,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: "50%",
+                cursor: "pointer",
+                flexShrink: 0,
+              }}
+            >
+              {muted ? (
+                <FaVolumeMute style={{ color: theme.textMuted, fontSize: "0.82em" }} />
+              ) : (
+                <FaVolumeUp style={{ color: theme.textDim, fontSize: "0.82em" }} />
+              )}
+            </Focusable>
+            <Focusable
+              className="dm-interactive dm-slider dm-slider-compact"
+              aria-label={`${t("volume")} ${volPct}%`}
+              onActivate={() => {}}
+              {...{
+                onGamepadDirection: (evt: { detail?: { button?: number } }) => {
+                  const b = evt?.detail?.button;
+                  if (b === GamepadButton.DIR_LEFT)
+                    setVolume(Math.max(0, Math.round((clampedVol - 0.05) * 100) / 100));
+                  else if (b === GamepadButton.DIR_RIGHT)
+                    setVolume(Math.min(1, Math.round((clampedVol + 0.05) * 100) / 100));
+                  else return false;
+                  return true;
+                },
+              }}
+              style={{ flexGrow: 1, minWidth: 0, padding: "0.25rem 0" }}
+            >
+              <div
+                ref={trackRef}
+                onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
+                  e.stopPropagation();
+                  draggingRef.current = true;
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  applyClientX(e.clientX);
+                }}
+                onPointerMove={(e: ReactPointerEvent<HTMLDivElement>) => {
+                  if (!draggingRef.current) return;
+                  e.stopPropagation();
+                  applyClientX(e.clientX);
+                }}
+                onPointerUp={(e: ReactPointerEvent<HTMLDivElement>) => {
+                  if (!draggingRef.current) return;
+                  e.stopPropagation();
+                  draggingRef.current = false;
+                }}
+                onPointerCancel={() => {
+                  draggingRef.current = false;
+                }}
+                onTouchStart={(e: ReactTouchEvent<HTMLDivElement>) => {
+                  if (e.touches.length === 0) return;
+                  e.stopPropagation();
+                  draggingRef.current = true;
+                  applyClientX(e.touches[0].clientX);
+                }}
+                onTouchMove={(e: ReactTouchEvent<HTMLDivElement>) => {
+                  if (!draggingRef.current || e.touches.length === 0) return;
+                  e.stopPropagation();
+                  applyClientX(e.touches[0].clientX);
+                }}
+                onTouchEnd={() => {
+                  draggingRef.current = false;
+                }}
+                onClick={(e: ReactMouseEvent<HTMLDivElement>) => {
+                  e.stopPropagation();
+                  applyClientX(e.clientX);
+                }}
+                style={{ padding: "10px 0", margin: "-10px 0", cursor: "pointer", touchAction: "none" }}
+              >
+                <div className="dm-slider-track" style={{ width: "100%" }}>
+                  <div className="dm-slider-fill" style={{ width: `${volPct}%` }} />
+                  <div className="dm-slider-thumb" style={{ left: `${volPct}%` }} />
+                </div>
+              </div>
+            </Focusable>
             <span style={{ color: theme.textDim, fontSize: "0.72em", fontVariantNumeric: "tabular-nums", width: "2.5em", textAlign: "right", flexShrink: 0 }}>
               {volPct}%
             </span>
-          </Focusable>
+          </div>
         </div>
       </PanelSectionRow>
     </PanelSection>

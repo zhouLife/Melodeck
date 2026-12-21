@@ -18,6 +18,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import threading
 
@@ -989,6 +990,160 @@ async def read_local_lyric(audio_path: str) -> dict:
     return await asyncio.to_thread(_read_local_lyric_sync, audio_path)
 
 
+_SKIP_DIR_NAMES = {
+    "steamapps",
+    "compatdata",
+    "shadercache",
+    "lost+found",
+    "$recycle.bin",
+    "system volume information",
+    "__pycache__",
+    "node_modules",
+}
+
+
+def _unescape_mount_path(value: str) -> str:
+    return (
+        value.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+    )
+
+
+def _disk_stats(path: str) -> tuple[int, int]:
+    try:
+        usage = shutil.disk_usage(path)
+        return int(usage.total), int(usage.free)
+    except OSError:
+        return 0, 0
+
+
+def _resolve_device_label(dev: str, fallback: str) -> str:
+    by_label = Path("/dev/disk/by-label")
+    if by_label.is_dir():
+        try:
+            dev_real = os.path.realpath(dev)
+            for entry in os.scandir(by_label):
+                try:
+                    if os.path.realpath(entry.path) == dev_real:
+                        return entry.name
+                except OSError:
+                    continue
+        except OSError:
+            pass
+    return fallback
+
+
+def _list_storage_devices_sync() -> list[dict]:
+    """Discover Steam Deck internal drive, TF/microSD cards, and mounted external volumes."""
+    devices: list[dict] = []
+    seen_paths: set[str] = set()
+
+    # 1. Internal storage (/home/deck/Music if present, otherwise /home/deck)
+    home = os.environ.get("HOME") or "/home/deck"
+    if Path("/home/deck").is_dir():
+        home = "/home/deck"
+    music_dir = Path(home) / "Music"
+    internal_path = str(music_dir) if music_dir.is_dir() else home
+    total, free = _disk_stats(home)
+    if Path(internal_path).is_dir():
+        devices.append(
+            {
+                "id": "internal",
+                "kind": "internal",
+                "label": "",
+                "path": internal_path,
+                "total_bytes": total,
+                "free_bytes": free,
+                "mounted": True,
+            }
+        )
+        seen_paths.add(os.path.realpath(internal_path))
+
+    # 2. Parse /proc/mounts for SteamOS microSD (/dev/mmcblk* or /run/media/*) & removable drives
+    mounts_file = Path("/proc/mounts")
+    if mounts_file.is_file():
+        try:
+            for line in mounts_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                dev, raw_mp, fstype = parts[0], parts[1], parts[2]
+                mp = _unescape_mount_path(raw_mp)
+                if not mp.startswith(("/run/media/", "/var/run/media/")):
+                    continue
+                if fstype in ("proc", "sysfs", "devtmpfs", "tmpfs", "squashfs", "overlay", "autofs"):
+                    continue
+                if not os.path.isdir(mp):
+                    continue
+                real_mp = os.path.realpath(mp)
+                if real_mp in seen_paths:
+                    continue
+                seen_paths.add(real_mp)
+                is_sd = dev.startswith("/dev/mmcblk") or "mmcblk" in os.path.basename(mp).lower()
+                raw_label = os.path.basename(mp.rstrip("/")) or "TF"
+                label = _resolve_device_label(dev, raw_label) if dev.startswith("/dev/") else raw_label
+                total, free = _disk_stats(mp)
+                devices.append(
+                    {
+                        "id": f"sd:{real_mp}" if is_sd else f"ext:{real_mp}",
+                        "kind": "sdcard" if is_sd else "external",
+                        "label": label,
+                        "path": mp,
+                        "total_bytes": total,
+                        "free_bytes": free,
+                        "mounted": True,
+                    }
+                )
+        except OSError:
+            pass
+
+    # 3. Fallback scan of /run/media & /run/media/deck in case /proc/mounts was filtered
+    for base_str in ("/run/media", "/run/media/deck"):
+        base = Path(base_str)
+        if not base.is_dir():
+            continue
+        try:
+            for entry in os.scandir(base):
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if entry.name == "deck" and base_str == "/run/media":
+                        continue
+                    real_mp = os.path.realpath(entry.path)
+                    if real_mp in seen_paths:
+                        continue
+                    # Skip empty unmounted placeholder directories unless they are real mountpoints
+                    if not os.path.ismount(entry.path):
+                        continue
+                    seen_paths.add(real_mp)
+                    is_sd = "mmcblk" in entry.name.lower() or entry.name.lower().startswith("sd")
+                    total, free = _disk_stats(entry.path)
+                    devices.append(
+                        {
+                            "id": f"sd:{real_mp}" if is_sd else f"ext:{real_mp}",
+                            "kind": "sdcard" if is_sd else "external",
+                            "label": entry.name,
+                            "path": entry.path,
+                            "total_bytes": total,
+                            "free_bytes": free,
+                            "mounted": True,
+                        }
+                    )
+                except OSError:
+                    continue
+        except OSError:
+            pass
+
+    return devices
+
+
+async def list_storage_devices() -> list[dict]:
+    """List Steam Deck internal drive and mounted TF/microSD or external drives."""
+    return await asyncio.to_thread(_list_storage_devices_sync)
+
+
 def _scan(roots: list[str]) -> list[dict]:
     tracks: list[dict] = []
     seen: set[str] = set()
@@ -1012,6 +1167,10 @@ def _scan(roots: list[str]) -> list[dict]:
                             if entry.is_symlink():
                                 continue
                             if entry.is_dir(follow_symlinks=False):
+                                dname = entry.name.casefold()
+                                # Skip hidden dot-dirs and Steam game folders (steamapps holds thousands of SFX files)
+                                if dname.startswith(".") or dname in _SKIP_DIR_NAMES:
+                                    continue
                                 pending.append((Path(entry.path), depth + 1))
                             elif (
                                 Path(entry.name).suffix.lower() in SUPPORTED

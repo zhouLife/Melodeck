@@ -133,6 +133,16 @@ export type Account = {
   vip: string; // VIP 档位 code(svip/luxury/green/ncm[_annual],"" 非会员);经 vipText() 本地化成 pill
 };
 
+export type StorageDevice = {
+  id: string;
+  kind: "internal" | "sdcard" | "external";
+  label: string;
+  path: string;
+  total_bytes: number;
+  free_bytes: number;
+  mounted: boolean;
+};
+
 /** callable RPC(前端 → bridge)。 */
 export const api = {
   scanLocalLibrary: callable<[roots: string[]], { tracks: Song[]; count: number }>("scan_local_library"),
@@ -140,6 +150,7 @@ export const api = {
     [paths: string[]],
     { covers: Record<string, string>; map: Record<string, string> }
   >("get_local_covers"),
+  getLocalStorages: callable<[], { devices: StorageDevice[] }>("get_local_storages"),
   setProvider: callable<[which: Provider], void>("set_provider"),
   getProvider: callable<[], ProviderState>("get_provider"),
   login: callable<[loginType: LoginType | null], void>("login"),
