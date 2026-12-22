@@ -16,6 +16,7 @@ CALLABLES = frozenset(
     """
     set_provider get_provider login logout get_account
     scan_local_library get_local_covers get_local_storages
+    test_nas_connection browse_nas_dir list_nas_servers remove_nas_server
     play_queue get_playback play_radio fm_trash like_current like_state
     get_comments get_user_assets add_to_playlist fav_playlist
     get_fav_songs get_listen_rank get_created_playlists get_fav_playlists

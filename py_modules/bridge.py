@@ -21,6 +21,7 @@ class Bridge(Supervision, ProviderRPC, PlaybackRPC, LocalLibraryRPC):
         self._tasks: set[asyncio.Task] = set()
         self._volume_persist_task: asyncio.Task | None = None
         self._provider_change_gen = 0
+        self._bootstrapped_providers: set[str] = set()
         # 当前音源令牌(Selection):统一 provider 进程常驻,切换音源只换令牌、不换进程
         self.selection = None
 
@@ -45,6 +46,7 @@ class Bridge(Supervision, ProviderRPC, PlaybackRPC, LocalLibraryRPC):
             auth_retry=self._refresh_credential,
             quality=lambda: self.settings.get("quality", music_settings.DEFAULT_QUALITY),
             custom_resolver=self._resolve_custom_url,
+            ensure_item_provider=self._ensure_rust_provider_ready,
         )
         # 恢复上次的普通队列(只存了 id 类字段;不自动开播,见 docs/design/queue.md §1.1)
         self.playback.restore(self.settings.get("queue"))
@@ -161,5 +163,11 @@ class Bridge(Supervision, ProviderRPC, PlaybackRPC, LocalLibraryRPC):
         self._tasks.clear()
         await self._stop_process(self.provider_proc)
         await self._stop_process(self.player_proc)
+        try:
+            import nas_client
+
+            await nas_client.stop_stream_server()
+        except Exception:
+            pass
         await self.provider.close()
         await self.player.close()

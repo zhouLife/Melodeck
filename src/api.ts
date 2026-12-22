@@ -143,6 +143,36 @@ export type StorageDevice = {
   mounted: boolean;
 };
 
+export type NasProtocol = "webdav" | "smb";
+
+export type NasServer = {
+  id: string;
+  protocol: NasProtocol;
+  url: string;
+  host: string;
+  share: string;
+  username: string;
+  label: string;
+  has_password: boolean;
+};
+
+export type NasDirEntry = {
+  name: string;
+  subpath: string;
+};
+
+export type NasBrowseResult = {
+  ok: boolean;
+  error?: string;
+  server?: NasServer;
+  subpath?: string;
+  parent?: string;
+  root_uri?: string;
+  dirs?: NasDirEntry[];
+  audio_count?: number;
+  latency_ms?: number;
+};
+
 /** callable RPC(前端 → bridge)。 */
 export const api = {
   scanLocalLibrary: callable<[roots: string[]], { tracks: Song[]; count: number }>("scan_local_library"),
@@ -151,6 +181,23 @@ export const api = {
     { covers: Record<string, string>; map: Record<string, string> }
   >("get_local_covers"),
   getLocalStorages: callable<[], { devices: StorageDevice[] }>("get_local_storages"),
+  testNasConnection: callable<
+    [
+      config: {
+        protocol: NasProtocol;
+        url: string;
+        username?: string;
+        password?: string;
+        label?: string;
+      },
+    ],
+    NasBrowseResult
+  >("test_nas_connection"),
+  browseNasDir: callable<[serverId: string, subpath?: string], NasBrowseResult>("browse_nas_dir"),
+  listNasServers: callable<[], { servers: NasServer[] }>("list_nas_servers"),
+  removeNasServer: callable<[serverId: string], { ok: boolean; servers: NasServer[] }>(
+    "remove_nas_server"
+  ),
   setProvider: callable<[which: Provider], void>("set_provider"),
   getProvider: callable<[], ProviderState>("get_provider"),
   login: callable<[loginType: LoginType | null], void>("login"),

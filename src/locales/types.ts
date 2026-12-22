@@ -55,7 +55,7 @@ export const ZH = {
   oledProtectHint: "OLED 防烧屏微移已开启",
   gameLyricsTitle: "游戏中双行歌词",
   gameLyricsToggle: "开启游戏悬浮双行歌词",
-  gameLyricsDesc: "边玩游戏边在屏幕边缘显示上下两句实时歌词，不遮挡操作且自带 OLED 防烧屏像素微移",
+  gameLyricsDesc: "默认总是置顶显示在游戏最前层，按住歌词浮层可触摸拖动到屏幕任意位置，自带 OLED 防烧屏像素微移",
   gameLyricsPos: "浮层位置",
   posTop: "屏幕顶部",
   posBottom: "屏幕底部",

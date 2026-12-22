@@ -5,7 +5,7 @@ import random
 import decky
 from log import log
 from diagnostics import safe_code, safe_event
-from music_settings import PLAY_MODES, quality_hint
+from music_settings import PLAY_MODES, infer_item_provider, quality_hint
 from playback_state import public_item, now_ms
 from playback_queue import PlaybackQueue
 from playback_radio import PlaybackRadio
@@ -27,10 +27,12 @@ class Playback(PlaybackQueue, PlaybackRadio):
         auth_retry=None,
         quality=None,
         custom_resolver=None,
+        ensure_item_provider=None,
     ):
         self.player = player
         self.provider = provider
         self._custom_resolver = custom_resolver
+        self._ensure_item_provider = ensure_item_provider
         # 音质上限的读取器(bridge 的 settings 是真相源)。取不到就让 provider 用它自己的默认档。
         self._quality = quality or (lambda: "")
         self.play_mode = play_mode if play_mode in PLAY_MODES else "list_loop"
@@ -152,9 +154,16 @@ class Playback(PlaybackQueue, PlaybackRadio):
         # A transport guard cancels obsolete work; genuine task cancellation still propagates.
         return gen != self._play_gen and not asyncio.current_task().cancelling()
 
-    async def _request_current(self, conn, gen: int, cmd: str, args: dict | None = None):
+    async def _request_current(
+        self, conn, gen: int, cmd: str, args: dict | None = None, *, provider: str | None = None
+    ):
         self._check_current(gen)
-        result = await conn.request(cmd, args, is_current=lambda: gen == self._play_gen)
+        if provider is not None:
+            result = await conn.request(
+                cmd, args, is_current=lambda: gen == self._play_gen, provider=provider
+            )
+        else:
+            result = await conn.request(cmd, args, is_current=lambda: gen == self._play_gen)
         self._check_current(gen)
         return result
 
@@ -170,11 +179,11 @@ class Playback(PlaybackQueue, PlaybackRadio):
             if local_path:
                 return await self._load_track(item, gen, "", quiet, local_path)
             item_id = str(item.get("id") or "")
-            if self._custom_resolver and item_id.startswith(("audius:", "radio:")):
+            if self._custom_resolver and item_id.startswith(("audius:", "radio:", "nas://")):
                 url = await self._custom_resolver(item)
                 self._check_current(gen)
                 if not url:
-                    self.last_error = "fetch_failed" if item_id.startswith("radio:") else "no_playable"
+                    self.last_error = "fetch_failed" if item_id.startswith(("radio:", "nas://")) else "no_playable"
                     log("bridge", "own", "warn", f"custom_resolver failed: {self.last_error}")
                     if not quiet:
                         await self._emit("error", {"code": self.last_error, "message": self.last_error})
@@ -204,18 +213,33 @@ class Playback(PlaybackQueue, PlaybackRadio):
             # 列表元数据给的这首最高档:provider 据此起问,不再逐档试探
             "max_quality": item.get("max_quality", ""),
         }
-        r = await self._request_current(self.provider, gen, "song_url", args)
+        item_provider = infer_item_provider(item)
+        if item_provider not in ("qq", "ncm"):
+            item_provider = ""
+        if item_provider and self._ensure_item_provider:
+            await self._ensure_item_provider(item_provider)
+            self._check_current(gen)
+        r = await self._request_current(
+            self.provider, gen, "song_url", args, provider=item_provider or None
+        )
         if not r.ok and r.error and safe_code(r.error.code) == "no_playable" and self._auth_retry:
-            refreshed = await self._auth_retry()
+            try:
+                refreshed = await self._auth_retry(item_provider or None)
+            except TypeError:
+                refreshed = await self._auth_retry()
             self._check_current(gen)
             if refreshed:
                 log("bridge", "own", "info", "retry song_url after credential refresh")
-                r = await self._request_current(self.provider, gen, "song_url", args)
+                r = await self._request_current(
+                    self.provider, gen, "song_url", args, provider=item_provider or None
+                )
         if not r.ok and r.error and safe_code(r.error.code) == "upstream_timeout":
             await asyncio.sleep(UPSTREAM_RETRY_BACKOFF)
             self._check_current(gen)
             log("bridge", "own", "info", "retry song_url after upstream timeout")
-            r = await self._request_current(self.provider, gen, "song_url", args)
+            r = await self._request_current(
+                self.provider, gen, "song_url", args, provider=item_provider or None
+            )
         if r.ok:
             # 子进程日志正文不落盘;实际命中档位由 bridge 按受控取值记一行(不含 URL)
             values = (r.data.get("quality"), args["quality"], args["max_quality"])

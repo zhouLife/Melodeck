@@ -8,6 +8,7 @@ import decky
 
 SETTINGS = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
 PROVIDERS = (None, "qq", "ncm", "local", "audius", "radio")
+ITEM_PROVIDERS = ("qq", "ncm", "local", "audius", "radio", "")
 PLAY_MODES = ("list_loop", "single_loop", "shuffle")
 QUALITIES = ("standard", "high", "lossless")
 # 列表元数据给的「这首最高能取到哪档」(provider 出,none = 当前账号放不了);其余值一律按未知存空串
@@ -32,12 +33,37 @@ def require_provider(value):
         raise ValueError("invalid_request")
 
 
+def infer_item_provider(item: dict | None, fallback: str | None = None) -> str:
+    if isinstance(item, dict):
+        prov = item.get("provider")
+        if isinstance(prov, str) and prov in ("qq", "ncm", "local", "audius", "radio"):
+            return prov
+        item_id = str(item.get("id") or "")
+        local_path = str(item.get("local_path") or "")
+        if local_path or item_id.startswith("nas://") or "/" in item_id or "\\" in item_id:
+            return "local"
+        if item_id.startswith("audius:"):
+            return "audius"
+        if item_id.startswith("radio:"):
+            return "radio"
+        if item.get("media_mid"):
+            return "qq"
+        if isinstance(fallback, str) and fallback in ("qq", "ncm", "local", "audius", "radio"):
+            return fallback
+        if item_id.isdigit():
+            return "ncm"
+        return ""
+    return fallback if isinstance(fallback, str) and fallback in ("qq", "ncm", "local", "audius", "radio") else ""
+
+
 def queue_item(value):
     if not isinstance(value, dict) or not isinstance(value.get("id"), str) or not value["id"]:
         return None
     item = {"id": value["id"]}
     for key in ("media_mid", "name", "singer", "cover", "local_path"):
         item[key] = value.get(key) if isinstance(value.get(key), str) else ""
+    prov = value.get("provider")
+    item["provider"] = prov if isinstance(prov, str) and prov in ITEM_PROVIDERS else ""
     duration = value.get("duration", 0)
     item["duration"] = duration if finite_number(duration) else 0
     item["max_quality"] = quality_hint(value.get("max_quality"))

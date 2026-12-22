@@ -14,13 +14,19 @@ Design goals:
 import asyncio
 import base64
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import struct
 import threading
+import time
+import urllib.parse
+
+import net_utils
 
 SUPPORTED = {".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".oga"}
 LOCAL_COVER_PREFIX = "local-cover:"
@@ -51,6 +57,42 @@ _HASH_URI_CACHE: OrderedDict[str, str] = OrderedDict()
 _MAX_PATH_CACHE = 4096
 _MAX_URI_CACHE = 48
 
+_ONLINE_CACHE_LOCK = threading.Lock()
+_ONLINE_COVER_CACHE: OrderedDict[str, str] | None = None
+_ONLINE_MISS_CACHE: dict[str, float] = {}
+_MAX_ONLINE_CACHE = 2000
+_MISS_TTL_SECONDS = 600.0
+_PAREN_NOISE_RE = re.compile(r"\s*[\(\[（【](?:cover|翻唱|live|现场|伴奏|纯音乐|remix|dj|hq|sq|flac|mp3|wav)[^\)\]）】]*[\)\]）】]", re.IGNORECASE)
+_ANY_PAREN_RE = re.compile(r"\s*[\(\[（【][^\)\]）】]*[\)\]）】]")
+_NORM_TEXT_RE = re.compile(r"[\s\-–—_.,!?！？，。'\"`·•/\\]+")
+
+
+def infer_artist_title_from_stem(stem: str, name: str = "", singer: str = "") -> tuple[str, str]:
+    """Infer (title, artist) from filename stems like '展展与罗罗 - 沙漠骆驼' when tags are missing."""
+    raw_stem = (stem or "").strip()
+    cleaned_stem = _TRACK_PREFIX_RE.sub("", raw_stem).strip() or raw_stem
+    eff_name = (name or "").strip()
+    eff_singer = (singer or "").strip()
+
+    if not eff_singer:
+        source = ""
+        if eff_name and (" - " in eff_name or " – " in eff_name or " — " in eff_name):
+            source = eff_name
+        elif " - " in cleaned_stem or " – " in cleaned_stem or " — " in cleaned_stem:
+            source = cleaned_stem
+        if source:
+            parts = re.split(r"\s+[-–—]\s+", source, maxsplit=1)
+            if len(parts) == 2:
+                left, right = parts[0].strip(), parts[1].strip()
+                if left and right and 1 <= len(left) <= 45:
+                    if not eff_name or eff_name in (raw_stem, cleaned_stem, source):
+                        eff_name = right
+                    eff_singer = left
+
+    if not eff_name:
+        eff_name = cleaned_stem or raw_stem
+    return eff_name, eff_singer
+
 
 def _detect_image_mime(raw: bytes) -> str | None:
     if len(raw) < 12:
@@ -68,7 +110,7 @@ def _detect_image_mime(raw: bytes) -> str | None:
     return None
 
 
-def _find_image_magic(payload: bytes, limit: int = 256) -> int:
+def _find_image_magic(payload: bytes, limit: int = 4096) -> int:
     head = payload[:limit]
     for sig in (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF8", b"BM"):
         idx = head.find(sig)
@@ -177,10 +219,15 @@ def _extract_apic_cover(payload: bytes, is_v22: bool = False) -> tuple[int, str]
 
     raw = payload[img_start:] if (0 <= img_start < len(payload)) else b""
     if not _detect_image_mime(raw):
-        magic = _find_image_magic(payload, limit=256)
+        magic = _find_image_magic(payload, limit=4096)
         if magic != -1:
             raw = payload[magic:]
     encoded = _encode_cover(raw, mime or None)
+    if not encoded and b"\xff\x00" in payload:
+        deun = _deunsync(payload)
+        magic = _find_image_magic(deun, limit=4096)
+        if magic != -1:
+            encoded = _encode_cover(deun[magic:], mime or None)
     return (pic_type, encoded) if encoded else (-1, "")
 
 
@@ -451,6 +498,80 @@ def _read_id3v2_from_stream(f, meta: dict, include_cover: bool) -> int:
     return audio_start
 
 
+def _read_apev2_fallback(f, file_size: int, meta: dict, include_cover: bool) -> None:
+    """Parse tail APEv2 tags (Title, Artist, Album, and Cover Art (Front)/(Other))."""
+    need_text = not (meta["name"] and meta["singer"] and meta["album"])
+    need_cover = include_cover and not meta["cover"]
+    if (not need_text and not need_cover) or file_size < 32:
+        return
+    try:
+        footer_pos = -1
+        footer = b""
+        for offset in (32, 160):
+            if file_size < offset:
+                continue
+            f.seek(file_size - offset)
+            cand = f.read(32)
+            if len(cand) == 32 and cand[:8] == b"APETAGEX":
+                footer_pos = file_size - offset
+                footer = cand
+                break
+        if footer_pos < 0:
+            return
+        version, tag_size, item_count, _flags = struct.unpack("<IIII", footer[8:24])
+        if version not in (1000, 2000) or tag_size < 32 or tag_size > MAX_TAG_READ_BYTES:
+            return
+        items_size = tag_size - 32
+        items_start = footer_pos - items_size
+        if items_start < 0:
+            return
+        f.seek(items_start)
+        body = f.read(items_size)
+        if len(body) < items_size:
+            return
+
+        pos = 0
+        best_cover = ""
+        is_front = False
+        for _ in range(min(item_count, 256)):
+            if pos + 8 > len(body):
+                break
+            val_len, item_flags = struct.unpack("<II", body[pos : pos + 8])
+            pos += 8
+            key_end = body.find(b"\x00", pos)
+            if key_end == -1 or key_end + 1 + val_len > len(body):
+                break
+            key = body[pos:key_end].decode("ascii", errors="ignore").strip().lower()
+            pos = key_end + 1
+            val = body[pos : pos + val_len]
+            pos += val_len
+            is_binary = ((item_flags >> 1) & 0x3) == 1
+            if not is_binary:
+                text = val.decode("utf-8", errors="replace").replace("\x00", " / ").strip()
+                if not text:
+                    continue
+                if key == "title" and not meta["name"]:
+                    meta["name"] = text
+                elif key in ("artist", "album artist", "albumartist") and not meta["singer"]:
+                    meta["singer"] = text
+                elif key == "album" and not meta["album"]:
+                    meta["album"] = text
+            elif include_cover and not meta["cover"] and key in ("cover art (front)", "cover art (other)"):
+                nul = val.find(b"\x00")
+                img = val[nul + 1 :] if nul != -1 else val
+                magic = _find_image_magic(img, limit=256)
+                if magic != -1 and not _detect_image_mime(img):
+                    img = img[magic:]
+                encoded = _encode_cover(img)
+                if encoded and (not best_cover or (key == "cover art (front)" and not is_front)):
+                    best_cover = encoded
+                    is_front = key == "cover art (front)"
+        if include_cover and best_cover and not meta["cover"]:
+            meta["cover"] = best_cover
+    except Exception:
+        pass
+
+
 def _read_id3v1_fallback(f, file_size: int, meta: dict) -> None:
     if (meta["name"] and meta["singer"] and meta["album"]) or file_size < 128:
         return
@@ -613,6 +734,7 @@ def _parse_mp3(path: Path, include_cover: bool = True) -> dict:
             if not _has_valid_mpeg_sync(f, audio_start):
                 return meta
             meta["valid"] = True
+            _read_apev2_fallback(f, file_size, meta, include_cover)
             _read_id3v1_fallback(f, file_size, meta)
             if meta["duration"] <= 0:
                 meta["duration"] = _estimate_mp3_duration(f, audio_start, file_size)
@@ -630,6 +752,7 @@ def _parse_aac(path: Path, include_cover: bool = True) -> dict:
             if not _has_valid_aac_header(f, audio_start):
                 return meta
             meta["valid"] = True
+            _read_apev2_fallback(f, file_size, meta, include_cover)
             _read_id3v1_fallback(f, file_size, meta)
     except Exception:
         pass
@@ -764,6 +887,9 @@ def _parse_flac(path: Path, include_cover: bool = True) -> dict:
                     break
             if include_cover and best_cover and not meta["cover"]:
                 meta["cover"] = best_cover
+            if include_cover and not meta["cover"]:
+                f.seek(0, os.SEEK_END)
+                _read_apev2_fallback(f, f.tell(), meta, include_cover)
     except Exception:
         pass
     return meta
@@ -1127,9 +1253,253 @@ def _cache_put(path: str, uri: str) -> str:
     return h
 
 
+def _cover_cache_path() -> Path | None:
+    try:
+        import decky
+
+        settings_dir = getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "")
+        if settings_dir:
+            return Path(settings_dir) / "cover_cache.json"
+    except Exception:
+        pass
+    return None
+
+
+def _ensure_online_cache_loaded() -> OrderedDict[str, str]:
+    global _ONLINE_COVER_CACHE
+    with _ONLINE_CACHE_LOCK:
+        if _ONLINE_COVER_CACHE is not None:
+            return _ONLINE_COVER_CACHE
+        cache: OrderedDict[str, str] = OrderedDict()
+        p = _cover_cache_path()
+        if p is not None and p.is_file():
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k, v in raw.items():
+                        if isinstance(k, str) and isinstance(v, str) and v.startswith(("http://", "https://")):
+                            cache[k] = v
+            except (OSError, ValueError):
+                pass
+        _ONLINE_COVER_CACHE = cache
+        return _ONLINE_COVER_CACHE
+
+
+def _save_online_cover_cache() -> None:
+    p = _cover_cache_path()
+    if p is None:
+        return
+    with _ONLINE_CACHE_LOCK:
+        if not _ONLINE_COVER_CACHE:
+            return
+        snapshot = dict(_ONLINE_COVER_CACHE)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def _norm_cmp(text: str) -> str:
+    return _NORM_TEXT_RE.sub("", (text or "").casefold())
+
+
+def _online_cover_key(name: str, singer: str, album: str = "") -> str:
+    return f"{_norm_cmp(name)}|{_norm_cmp(singer)}|{_norm_cmp(album)}"
+
+
+def _clean_search_title(title: str) -> str:
+    cleaned = _PAREN_NOISE_RE.sub("", (title or "").strip()).strip()
+    return cleaned or (title or "").strip()
+
+
+def _ncm_pic_url(pic_url: str, size: int = 300) -> str:
+    if not isinstance(pic_url, str) or not pic_url.strip():
+        return ""
+    u = pic_url.strip()
+    if u.startswith("http://"):
+        u = "https://" + u[7:]
+    if not u.startswith("https://"):
+        return ""
+    sep = "&" if "?" in u else "?"
+    if "param=" not in u:
+        u = f"{u}{sep}param={size}y{size}"
+    return u
+
+
+def _score_song_match(
+    cand_name: str, cand_artist: str, cand_album: str, target_name: str, target_singer: str, target_album: str
+) -> int:
+    cn, tn = _norm_cmp(cand_name), _norm_cmp(target_name)
+    ca, ta = _norm_cmp(cand_artist), _norm_cmp(target_singer)
+    cal, tal = _norm_cmp(cand_album), _norm_cmp(target_album)
+    score = 0
+    if tn and cn:
+        if cn == tn:
+            score += 60
+        elif tn in cn or cn in tn:
+            score += 32
+    if ta and ca:
+        if ta == ca:
+            score += 50
+        elif ta in ca or ca in ta:
+            score += 35
+    if tal and cal:
+        if tal == cal:
+            score += 25
+        elif tal in cal or cal in tal:
+            score += 12
+    lower_cn = (cand_name or "").casefold()
+    lower_tn = (target_name or "").casefold()
+    for tag in ("remix", "dj", "伴奏", "instrumental", "live"):
+        if tag in lower_cn and tag not in lower_tn:
+            score -= 15
+    return score
+
+
+def _query_ncm_cover(query: str, target_name: str, target_singer: str, target_album: str) -> str:
+    if not query:
+        return ""
+    try:
+        body = urllib.parse.urlencode({"s": query, "type": "1", "limit": "5", "offset": "0"}).encode("utf-8")
+        data = net_utils.fetch_json(
+            "https://music.163.com/api/cloudsearch/pc",
+            timeout=4.5,
+            data=body,
+            headers={
+                "Referer": "https://music.163.com/",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        songs = (data.get("result") or {}).get("songs") or []
+        best_url = ""
+        best_score = -999
+        for song in songs:
+            if not isinstance(song, dict):
+                continue
+            al = song.get("al") or {}
+            pic = _ncm_pic_url(al.get("picUrl") or "")
+            if not pic:
+                continue
+            ar = " ".join(
+                str(a.get("name") or "") for a in (song.get("ar") or []) if isinstance(a, dict)
+            )
+            sc = _score_song_match(
+                str(song.get("name") or ""),
+                ar,
+                str(al.get("name") or ""),
+                target_name,
+                target_singer,
+                target_album,
+            )
+            if sc > best_score:
+                best_score = sc
+                best_url = pic
+        return best_url if best_score >= 20 or (best_url and not target_singer) else ""
+    except Exception:
+        return ""
+
+
+def _query_itunes_cover(query: str, target_name: str, target_singer: str, target_album: str) -> str:
+    if not query:
+        return ""
+    try:
+        url = (
+            "https://itunes.apple.com/search?term="
+            + urllib.parse.quote(query)
+            + "&entity=song&limit=3"
+        )
+        data = net_utils.fetch_json(url, timeout=4.5)
+        results = data.get("results") or []
+        best_url = ""
+        best_score = -999
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            art = item.get("artworkUrl100") or ""
+            if not isinstance(art, str) or not art.startswith("https://"):
+                continue
+            pic = art.replace("100x100bb", "300x300bb")
+            sc = _score_song_match(
+                str(item.get("trackName") or ""),
+                str(item.get("artistName") or ""),
+                str(item.get("collectionName") or ""),
+                target_name,
+                target_singer,
+                target_album,
+            )
+            if sc > best_score:
+                best_score = sc
+                best_url = pic
+        return best_url if best_score >= 20 or (best_url and not target_singer) else ""
+    except Exception:
+        return ""
+
+
+def _fetch_online_cover_url(name: str, singer: str, album: str = "") -> tuple[str, bool]:
+    """Return (cover_url, newly_cached_hit)."""
+    clean_name = _clean_search_title(name)
+    bare_name = _ANY_PAREN_RE.sub("", clean_name).strip() or clean_name
+    eff_singer = (singer or "").strip()
+    if not bare_name:
+        return "", False
+
+    cache = _ensure_online_cache_loaded()
+    key = _online_cover_key(clean_name, eff_singer, album)
+    now = time.monotonic()
+    with _ONLINE_CACHE_LOCK:
+        hit = cache.get(key)
+        if hit:
+            cache.move_to_end(key)
+            return hit, False
+        miss_at = _ONLINE_MISS_CACHE.get(key)
+        if miss_at is not None and now - miss_at < _MISS_TTL_SECONDS:
+            return "", False
+
+    queries: list[str] = []
+    q1 = f"{clean_name} {eff_singer}".strip()
+    if q1:
+        queries.append(q1)
+    q2 = f"{bare_name} {eff_singer}".strip()
+    if q2 and q2 not in queries:
+        queries.append(q2)
+    if bare_name and bare_name not in queries:
+        queries.append(bare_name)
+
+    found = ""
+    for q in queries:
+        found = _query_ncm_cover(q, bare_name, eff_singer, album)
+        if found:
+            break
+    if not found:
+        for q in queries[:2]:
+            found = _query_itunes_cover(q, bare_name, eff_singer, album)
+            if found:
+                break
+
+    with _ONLINE_CACHE_LOCK:
+        if found:
+            _ONLINE_MISS_CACHE.pop(key, None)
+            cache[key] = found
+            cache.move_to_end(key)
+            while len(cache) > _MAX_ONLINE_CACHE:
+                cache.popitem(last=False)
+            return found, True
+        _ONLINE_MISS_CACHE[key] = now
+        if len(_ONLINE_MISS_CACHE) > 2048:
+            cutoff = now - _MISS_TTL_SECONDS
+            for k in [mk for mk, mt in _ONLINE_MISS_CACHE.items() if mt < cutoff]:
+                _ONLINE_MISS_CACHE.pop(k, None)
+    return "", False
+
+
 def _get_local_covers_sync(paths: list[str]) -> dict:
     covers: dict[str, str] = {}
     mapping: dict[str, str] = {}
+    online_pending: list[tuple[str, str, str, str]] = []
+
     for raw_path in paths[:MAX_COVER_BATCH]:
         if not isinstance(raw_path, str) or not raw_path:
             continue
@@ -1144,19 +1514,75 @@ def _get_local_covers_sync(paths: list[str]) -> dict:
                 covers[h] = cached_uri
                 continue
 
+        if raw_path.startswith("nas://"):
+            uri = ""
+            name = ""
+            singer = ""
+            album = ""
+            try:
+                import nas_client
+
+                uri, name, singer, album = nas_client.find_nas_cover_and_meta(raw_path)
+            except Exception:
+                uri = ""
+            if uri:
+                h = _cache_put(raw_path, uri)
+                mapping[raw_path] = h
+                covers[h] = uri
+            elif name:
+                online_pending.append((raw_path, name, singer, album))
+            else:
+                mapping[raw_path] = ""
+            continue
+
         p = Path(raw_path)
         uri = ""
+        name = ""
+        singer = ""
+        album = ""
         try:
             if p.is_file() and not p.is_symlink() and p.suffix.lower() in SUPPORTED:
                 meta = read_audio_metadata(p, include_cover=True)
                 uri = meta["cover"] or _find_external_cover(p)
+                if not uri:
+                    name, singer = infer_artist_title_from_stem(
+                        p.stem, meta.get("name", ""), meta.get("singer", "")
+                    )
+                    album = meta.get("album", "")
         except OSError:
             uri = ""
 
-        h = _cache_put(raw_path, uri)
-        mapping[raw_path] = h
-        if h:
+        if uri:
+            h = _cache_put(raw_path, uri)
+            mapping[raw_path] = h
             covers[h] = uri
+        elif name:
+            online_pending.append((raw_path, name, singer, album))
+        else:
+            h = _cache_put(raw_path, "")
+            mapping[raw_path] = h
+
+    if online_pending:
+        dirty = False
+        with ThreadPoolExecutor(max_workers=min(4, len(online_pending))) as pool:
+            futures = [
+                (raw_path, pool.submit(_fetch_online_cover_url, name, singer, album))
+                for raw_path, name, singer, album in online_pending
+            ]
+            for raw_path, fut in futures:
+                try:
+                    uri, is_new = fut.result(timeout=8.0)
+                    if is_new:
+                        dirty = True
+                except Exception:
+                    uri = ""
+                h = _cache_put(raw_path, uri)
+                mapping[raw_path] = h
+                if h:
+                    covers[h] = uri
+        if dirty:
+            _save_online_cover_cache()
+
     return {"covers": covers, "map": mapping}
 
 
@@ -1811,6 +2237,19 @@ def _scan(roots: list[str]) -> list[dict]:
     tracks: list[dict] = []
     seen: set[str] = set()
     for raw_root in roots[:MAX_ROOTS]:
+        if isinstance(raw_root, str) and raw_root.startswith("nas://"):
+            try:
+                import nas_client
+
+                nas_tracks = nas_client.scan_nas_root(raw_root, max(0, MAX_TRACKS - len(tracks)))
+                for tr in nas_tracks:
+                    tid = tr.get("id") or ""
+                    if tid and tid not in seen:
+                        seen.add(tid)
+                        tracks.append(tr)
+            except Exception:
+                pass
+            continue
         root = Path(raw_root).expanduser()
         try:
             root = root.resolve(strict=True)
@@ -1850,12 +2289,15 @@ def _scan(roots: list[str]) -> list[dict]:
                                 if not meta.get("valid"):
                                     continue
                                 seen.add(path)
+                                inferred_name, inferred_singer = infer_artist_title_from_stem(
+                                    resolved.stem, meta.get("name", ""), meta.get("singer", "")
+                                )
                                 tracks.append(
                                     {
                                         "id": path,
                                         "mid": path,
-                                        "name": meta["name"] or resolved.stem,
-                                        "singer": meta["singer"],
+                                        "name": inferred_name,
+                                        "singer": inferred_singer,
                                         "album": meta["album"],
                                         "duration": meta["duration"],
                                         "cover": f"{LOCAL_COVER_PREFIX}{path}",

@@ -50,6 +50,7 @@ import { ErrorBanner } from "./ErrorBanner";
 import { guard, reportError } from "./errors";
 import { Footer } from "./Footer";
 import { LANG_PREFS, LangPref, langOptionLabel, setLangPref, t, useLang } from "./i18n";
+import { overlayPosLabel } from "./locales/localGuide";
 import { ROUTE } from "./Page";
 import { nextTrack, prevTrack, setVolume, togglePlay, usePlayer } from "./player/usePlayer";
 import { announceProvider } from "./providerChange";
@@ -346,7 +347,7 @@ function QamMiniPlayer() {
 }
 
 export function QAM() {
-  const { pref: langPref } = useLang();
+  const { pref: langPref, lang } = useLang();
   const [view, sv] = useState<View>(S.view);
   const [provider, sp] = useState<Provider>(S.provider);
   const [qr, sq] = useState<string | null>(S.qr);
@@ -810,8 +811,15 @@ export function QAM() {
               <DropdownItem
                 label={t("gameLyricsPos")}
                 rgOptions={[
-                  { data: "top", label: t("posTop") },
-                  { data: "bottom", label: t("posBottom") },
+                  { data: "top", label: overlayPosLabel("top", lang) },
+                  { data: "bottom", label: overlayPosLabel("bottom", lang) },
+                  { data: "top-left", label: overlayPosLabel("top-left", lang) },
+                  { data: "top-right", label: overlayPosLabel("top-right", lang) },
+                  { data: "bottom-left", label: overlayPosLabel("bottom-left", lang) },
+                  { data: "bottom-right", label: overlayPosLabel("bottom-right", lang) },
+                  ...(gameLyrics.position === "custom"
+                    ? [{ data: "custom", label: overlayPosLabel("custom", lang) }]
+                    : []),
                 ]}
                 selectedOption={gameLyrics.position}
                 onChange={(o) => setGameLyricsPosition(o.data as OverlayPosition)}

@@ -34,7 +34,7 @@ import {
   usePlayer,
 } from "../player/usePlayer";
 import { Chip, usePageAutoFocus } from "../ui/AppShell";
-import { STYLE_PRESETS, cycleUiStyle, useUiStyle } from "../ui/appearance";
+import { STYLE_PRESETS, cycleUiStyle, setFullLyricsScreenActive, useUiStyle } from "../ui/appearance";
 import { CoverArt } from "../ui/CoverArt";
 import { useResolvedCover } from "../ui/localCover";
 import { activeLineIndex, startedLineIndex } from "../ui/lyricActive";
@@ -228,6 +228,10 @@ export function NowPlaying({ comments = false }: { comments?: boolean }) {
 
   useEffect(() => setPane("lyric"), [current?.id]);
   useEffect(() => commitScrub, []);
+  useEffect(() => {
+    setFullLyricsScreenActive(true);
+    return () => setFullLyricsScreenActive(false);
+  }, []);
 
   const lyric = useAsync<Lyric | null>(
     () =>

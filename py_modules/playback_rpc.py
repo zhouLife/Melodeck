@@ -7,8 +7,18 @@ from log import log
 
 
 class PlaybackRPC:
+    def _stamp_provider(self, item: dict) -> dict:
+        if not isinstance(item, dict):
+            return item
+        fallback = getattr(self, "settings", {}).get("provider")
+        prov = music_settings.infer_item_provider(item, fallback)
+        if prov and item.get("provider") != prov:
+            return {**item, "provider": prov}
+        return item
+
     async def play_queue(self, items: list, start_index: int = 0):
-        await self.playback.play_queue(items, start_index)
+        stamped = [self._stamp_provider(item) for item in items] if isinstance(items, list) else items
+        await self.playback.play_queue(stamped, start_index)
 
     async def get_playback(self) -> dict:
         # 前端挂载回灌:bridge 是播放/队列真相源(见 playback.snapshot);音量归 bridge 持久化
@@ -25,10 +35,10 @@ class PlaybackRPC:
         await self.playback.queue_play(index)
 
     async def queue_insert_next(self, item: dict):
-        await self.playback.queue_insert_next(item)
+        await self.playback.queue_insert_next(self._stamp_provider(item))
 
     async def queue_append(self, item: dict):
-        await self.playback.queue_append(item)
+        await self.playback.queue_append(self._stamp_provider(item))
 
     async def queue_remove(self, index: int):
         await self.playback.queue_remove(index)

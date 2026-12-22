@@ -7,13 +7,31 @@ import { Provider } from "../api";
 import { PROVIDER_PALETTES } from "./theme";
 
 export type UiStyle = "material" | "oled" | "vinyl" | "cyber";
-export type OverlayPosition = "top" | "bottom";
+export type OverlayPosition =
+  | "top"
+  | "bottom"
+  | "top-left"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-right"
+  | "custom";
+export type OverlayCoords = { xPct: number; yPct: number };
 
 export const UI_STYLES: UiStyle[] = ["material", "oled", "vinyl", "cyber"];
 
+export const OVERLAY_PRESET_COORDS: Record<Exclude<OverlayPosition, "custom">, OverlayCoords> = {
+  top: { xPct: 50, yPct: 4 },
+  bottom: { xPct: 50, yPct: 86 },
+  "top-left": { xPct: 24, yPct: 4 },
+  "top-right": { xPct: 76, yPct: 4 },
+  "bottom-left": { xPct: 24, yPct: 86 },
+  "bottom-right": { xPct: 76, yPct: 86 },
+};
+
 const STYLE_KEY = "melodeck-ui-style";
-const OVERLAY_KEY = "melodeck-game-lyrics";
+const OVERLAY_KEY = "melodeck-game-lyrics-v2";
 const OVERLAY_POS_KEY = "melodeck-game-lyrics-pos";
+const OVERLAY_COORDS_KEY = "melodeck-game-lyrics-xy";
 
 export type StyleTokens = {
   bg: string;
@@ -110,28 +128,96 @@ function readInitialStyle(): UiStyle {
   return "material";
 }
 
+function clampCoords(xPct: number, yPct: number): OverlayCoords {
+  return {
+    xPct: Math.max(8, Math.min(92, Math.round(xPct * 10) / 10)),
+    yPct: Math.max(1, Math.min(90, Math.round(yPct * 10) / 10)),
+  };
+}
+
 function readInitialOverlay(): boolean {
   try {
-    return localStorage.getItem(OVERLAY_KEY) === "1";
+    // Enabled by default on Steam Deck unless user explicitly turns it off
+    return localStorage.getItem(OVERLAY_KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 
+const VALID_POSITIONS: OverlayPosition[] = [
+  "top",
+  "bottom",
+  "top-left",
+  "top-right",
+  "bottom-left",
+  "bottom-right",
+  "custom",
+];
+
 function readInitialOverlayPos(): OverlayPosition {
   try {
-    return localStorage.getItem(OVERLAY_POS_KEY) === "bottom" ? "bottom" : "top";
+    const saved = localStorage.getItem(OVERLAY_POS_KEY) as OverlayPosition | null;
+    if (saved && VALID_POSITIONS.includes(saved)) return saved;
   } catch {
-    return "top";
+    /* ignore */
   }
+  return "top";
+}
+
+function readInitialOverlayCoords(pos: OverlayPosition): OverlayCoords {
+  if (pos !== "custom") return OVERLAY_PRESET_COORDS[pos];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(OVERLAY_COORDS_KEY) || "null");
+    if (
+      parsed &&
+      typeof parsed.xPct === "number" &&
+      Number.isFinite(parsed.xPct) &&
+      typeof parsed.yPct === "number" &&
+      Number.isFinite(parsed.yPct)
+    ) {
+      return clampCoords(parsed.xPct, parsed.yPct);
+    }
+  } catch {
+    /* ignore */
+  }
+  return OVERLAY_PRESET_COORDS.top;
 }
 
 let currentStyle: UiStyle = readInitialStyle();
 let currentOverlay: boolean = readInitialOverlay();
 let currentOverlayPos: OverlayPosition = readInitialOverlayPos();
+let currentOverlayCoords: OverlayCoords = readInitialOverlayCoords(currentOverlayPos);
+let fullLyricsMountCount = 0;
 
 const styleListeners = new Set<(s: UiStyle) => void>();
-const overlayListeners = new Set<(cfg: { enabled: boolean; position: OverlayPosition }) => void>();
+const overlayListeners = new Set<
+  (cfg: { enabled: boolean; position: OverlayPosition; coords: OverlayCoords }) => void
+>();
+const fullLyricsListeners = new Set<(active: boolean) => void>();
+
+export function setFullLyricsScreenActive(active: boolean): void {
+  fullLyricsMountCount = Math.max(0, fullLyricsMountCount + (active ? 1 : -1));
+  const isMounted = fullLyricsMountCount > 0;
+  for (const fn of [...fullLyricsListeners]) {
+    try {
+      fn(isMounted);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function useFullLyricsScreenActive(): boolean {
+  const [active, setActive] = useState(fullLyricsMountCount > 0);
+  useEffect(() => {
+    fullLyricsListeners.add(setActive);
+    setActive(fullLyricsMountCount > 0);
+    return () => {
+      fullLyricsListeners.delete(setActive);
+    };
+  }, []);
+  return active;
+}
 
 export function getUiStyle(): UiStyle {
   return currentStyle;
@@ -174,7 +260,11 @@ export function useUiStyle(): UiStyle {
 }
 
 function emitOverlay() {
-  const snap = { enabled: currentOverlay, position: currentOverlayPos };
+  const snap = {
+    enabled: currentOverlay,
+    position: currentOverlayPos,
+    coords: currentOverlayCoords,
+  };
   for (const fn of [...overlayListeners]) {
     try {
       fn(snap);
@@ -196,21 +286,48 @@ export function setGameLyricsEnabled(enabled: boolean): void {
 }
 
 export function setGameLyricsPosition(position: OverlayPosition): void {
-  if (currentOverlayPos === position) return;
   currentOverlayPos = position;
+  if (position !== "custom") {
+    currentOverlayCoords = OVERLAY_PRESET_COORDS[position];
+  }
   try {
     localStorage.setItem(OVERLAY_POS_KEY, position);
+    localStorage.setItem(OVERLAY_COORDS_KEY, JSON.stringify(currentOverlayCoords));
   } catch {
     /* ignore */
   }
   emitOverlay();
 }
 
-export function useGameLyricsConfig(): { enabled: boolean; position: OverlayPosition } {
-  const [cfg, setCfg] = useState(() => ({ enabled: currentOverlay, position: currentOverlayPos }));
+export function setGameLyricsCoords(xPct: number, yPct: number): void {
+  currentOverlayPos = "custom";
+  currentOverlayCoords = clampCoords(xPct, yPct);
+  try {
+    localStorage.setItem(OVERLAY_POS_KEY, "custom");
+    localStorage.setItem(OVERLAY_COORDS_KEY, JSON.stringify(currentOverlayCoords));
+  } catch {
+    /* ignore */
+  }
+  emitOverlay();
+}
+
+export function useGameLyricsConfig(): {
+  enabled: boolean;
+  position: OverlayPosition;
+  coords: OverlayCoords;
+} {
+  const [cfg, setCfg] = useState(() => ({
+    enabled: currentOverlay,
+    position: currentOverlayPos,
+    coords: currentOverlayCoords,
+  }));
   useEffect(() => {
     overlayListeners.add(setCfg);
-    setCfg({ enabled: currentOverlay, position: currentOverlayPos });
+    setCfg({
+      enabled: currentOverlay,
+      position: currentOverlayPos,
+      coords: currentOverlayCoords,
+    });
     return () => {
       overlayListeners.delete(setCfg);
     };

@@ -18,24 +18,27 @@ ZERO_LOGIN_PROVIDERS = ("local", "audius", "radio")
 
 
 class ProviderRPC:
-    async def _refresh_credential(self) -> bool:
-        """重注入当前凭证触发 provider 侧过期检测/刷新(QQ musickey 有效期撑不过长会话;
+    async def _refresh_credential(self, which: str | None = None) -> bool:
+        """重注入当前或指定音源凭证触发 provider 侧过期检测/刷新(QQ musickey 有效期撑不过长会话;
         NCM 无刷新概念,幂等无害)。返回是否真的刷新了(供播放失败重试判断值不值得再试)。"""
         sel = self._selected()
-        if sel is None:
+        target = which if which in ("qq", "ncm") else (sel.provider if sel is not None else None)
+        if not target:
             return False
-        which = sel.provider
-        cred = (self.settings.get("accounts") or {}).get(which)
+        cred = (self.settings.get("accounts") or {}).get(target)
         if not cred:
             return False
-        r = await self.provider.request("set_credential", {"cred": cred})
-        if not self._is_selected(sel):
-            return False
+        if which in ("qq", "ncm"):
+            r = await self.provider.request("set_credential", {"cred": cred}, provider=target)
+        else:
+            r = await self.provider.request("set_credential", {"cred": cred})
+            if not self._is_selected(sel):
+                return False
         new_cred = r.data.get("refreshed") if r.ok else None
         if new_cred:
-            self.settings.setdefault("accounts", {})[which] = new_cred
+            self.settings.setdefault("accounts", {})[target] = new_cred
             music_settings.save_settings(self.settings)
-            log("bridge", "own", "info", f"{which} credential refreshed mid-session, persisted")
+            log("bridge", "own", "info", f"{target} credential refreshed mid-session, persisted")
             return True
         return False
 
@@ -77,10 +80,11 @@ class ProviderRPC:
         music_settings.require_provider(which)
         self._provider_change_gen += 1
         gen = self._provider_change_gen
-        if self.settings.get("provider") != which:
-            # 统一 provider 进程常驻:切换只换音源令牌(见 _ensure_provider),不杀进程
-            self.liked_ids.clear()  # 两家 id 体系不通用
-            await self.playback.queue_clear()
+        prev = self.settings.get("provider")
+        if prev != which and which in ("qq", "ncm"):
+            # 两家账号红心 id 体系不通用,仅在切到登录音源时清空红心缓存;
+            # 切源绝不清空/中断正在播放的歌曲与队列。
+            self.liked_ids.clear()
         if gen != self._provider_change_gen:
             return
         # Only the latest source intent may establish a new provider lifetime.
@@ -94,6 +98,10 @@ class ProviderRPC:
             return await audius_provider.resolve_stream_url(item_id)
         if item_id.startswith("radio:"):
             return await radio_provider.resolve_stream_url(item_id)
+        if item_id.startswith("nas://"):
+            import nas_client
+
+            return await nas_client.resolve_stream_url(item_id)
         return ""
 
     def _find_queue_track(self, mid: str) -> dict | None:
@@ -144,15 +152,28 @@ class ProviderRPC:
         r = await self.provider.request("account")
         return r.data if r.ok else {}
 
+    def _current_queue_item(self) -> dict | None:
+        playback = getattr(self, "playback", None)
+        queue = getattr(playback, "queue", None)
+        idx = getattr(playback, "index", -1)
+        if isinstance(queue, list) and isinstance(idx, int) and 0 <= idx < len(queue):
+            return queue[idx]
+        return None
+
     async def _radio_fetch(self, kind: str) -> list[dict]:
         if kind.startswith("audius_"):
-            return songs_to_items(await audius_provider.radio_fetch(kind))
-        r = await self.provider.request("radio_fetch", {"kind": kind})
+            items = songs_to_items(await audius_provider.radio_fetch(kind))
+            return [{**it, "provider": "audius"} for it in items]
+        radio_prov = "ncm" if kind == "ncm_fm" else "qq"
+        if hasattr(self, "_ensure_rust_provider_ready"):
+            await self._ensure_rust_provider_ready(radio_prov)
+        r = await self.provider.request("radio_fetch", {"kind": kind}, provider=radio_prov)
         if not r.ok:
             code = safe_code(r.error.code) if r.error else "provider_error"
             log("bridge", "own", "warn", f"radio_fetch failed: {code}")
             return []
-        return songs_to_items(r.data.get("songs", []))
+        items = songs_to_items(r.data.get("songs", []))
+        return [{**it, "provider": radio_prov} for it in items]
 
     async def play_radio(self, kind: str) -> dict:
         # 进电台模式:拉第一批开播。失败带稳定 error code(not_logged_in 等)供前端 i18n
@@ -160,14 +181,19 @@ class ProviderRPC:
             songs = await audius_provider.radio_fetch(kind)
             if not songs:
                 return {"ok": False, "error": "provider_error"}
-            ok = await self.playback.play_radio(kind, songs_to_items(songs))
+            items = [{**it, "provider": "audius"} for it in songs_to_items(songs)]
+            ok = await self.playback.play_radio(kind, items)
             return {"ok": bool(ok), "error": None if ok else "provider_error"}
-        r = await self.provider.request("radio_fetch", {"kind": kind})
+        radio_prov = "ncm" if kind == "ncm_fm" else "qq"
+        if hasattr(self, "_ensure_rust_provider_ready"):
+            await self._ensure_rust_provider_ready(radio_prov)
+        r = await self.provider.request("radio_fetch", {"kind": kind}, provider=radio_prov)
         if not r.ok:
             code = safe_code(r.error.code) if r.error else "provider_error"
             log("bridge", "own", "warn", f"radio start failed: {code}")
             return {"ok": False, "error": code}
-        ok = await self.playback.play_radio(kind, songs_to_items(r.data.get("songs", [])))
+        items = [{**it, "provider": radio_prov} for it in songs_to_items(r.data.get("songs", []))]
+        ok = await self.playback.play_radio(kind, items)
         return {"ok": bool(ok), "error": None if ok else "provider_error"}
 
     async def fm_trash(self):
@@ -175,7 +201,13 @@ class ProviderRPC:
         cur = self.playback.current_id()
         if self.playback.mode != "radio" or not cur:
             return
-        r = await self.provider.request("fm_trash", {"id": cur})
+        cur_item = self._current_queue_item()
+        cur_prov = music_settings.infer_item_provider(cur_item, self.settings.get("provider"))
+        if cur_prov not in ("qq", "ncm"):
+            cur_prov = "ncm"
+        if hasattr(self, "_ensure_rust_provider_ready"):
+            await self._ensure_rust_provider_ready(cur_prov)
+        r = await self.provider.request("fm_trash", {"id": cur}, provider=cur_prov)
         if not r.ok:
             log(
                 "bridge",
@@ -192,7 +224,13 @@ class ProviderRPC:
         if not cur:
             log("bridge", "own", "warn", "like_current ignored: no current track")
             return {"ok": False, "error": "provider_error"}
-        r = await self.provider.request("like_song", {"id": cur, "on": on})
+        cur_item = self._current_queue_item()
+        cur_prov = music_settings.infer_item_provider(cur_item, self.settings.get("provider"))
+        if cur_prov not in ("qq", "ncm"):
+            return {"ok": False, "error": "invalid_request"}
+        if hasattr(self, "_ensure_rust_provider_ready"):
+            await self._ensure_rust_provider_ready(cur_prov)
+        r = await self.provider.request("like_song", {"id": cur, "on": on}, provider=cur_prov)
         success = r.ok and bool(r.data.get("success", True))
         if success:
             (self.liked_ids.add if on else self.liked_ids.discard)(cur)
@@ -421,16 +459,36 @@ class ProviderRPC:
         except (TypeError, ValueError):
             eff_duration = 0
 
+        track_prov = music_settings.infer_item_provider(
+            track or {"id": mid}, self.settings.get("provider")
+        )
+
         # Audius tracks use online bilingual / LRCLIB synced lyrics lookup (+ Rust provider fallback)
-        if isinstance(mid, str) and mid.startswith("audius:"):
+        if (isinstance(mid, str) and mid.startswith("audius:")) or track_prov == "audius":
             online = await fetch_lrclib_lyric(eff_name, eff_singer, eff_duration)
             if online.get("lines"):
                 log("bridge", "own", "info", f"audius lyric resolved: {len(online['lines'])} lines")
                 return online
             return await self._lookup_provider_lyric(eff_name, eff_singer, eff_duration)
 
+        # NAS tracks: check sibling .lrc on NAS first, then online lookup
+        if isinstance(mid, str) and mid.startswith("nas://"):
+            import nas_client
+
+            nas_lyric = await nas_client.read_nas_lyric(mid, eff_duration)
+            if nas_lyric.get("lines") and nas_lyric.get("synced", True):
+                return {"word_by_word": False, "lines": nas_lyric["lines"]}
+            if eff_name:
+                online = await fetch_lrclib_lyric(eff_name, eff_singer, eff_duration)
+                if online.get("lines"):
+                    return online
+                fallback = await self._lookup_provider_lyric(eff_name, eff_singer, eff_duration)
+                if fallback.get("lines"):
+                    return fallback
+            return {"word_by_word": False, "lines": nas_lyric.get("lines") or []}
+
         # Local tracks: prefer sibling .lrc / embedded lyrics, falling back to online lookup
-        is_local = self.settings.get("provider") == "local" or (
+        is_local = track_prov == "local" or (
             isinstance(mid, str) and ("/" in mid or "\\" in mid)
         )
         if is_local:
@@ -462,8 +520,13 @@ class ProviderRPC:
                 log("bridge", "own", "info", f"local lyric empty for query={eff_name!r}/{eff_singer!r}")
             return {"word_by_word": False, "lines": local_lyric["lines"]}
 
-        # Online provider (QQ / NCM): pass through native lyrics, falling back to online lookup
-        r = await self.provider.request("lyric", {"id": mid})
+        # Online provider (QQ / NCM): route explicitly by track's origin provider
+        if track_prov in ("qq", "ncm"):
+            if hasattr(self, "_ensure_rust_provider_ready"):
+                await self._ensure_rust_provider_ready(track_prov)
+            r = await self.provider.request("lyric", {"id": mid}, provider=track_prov)
+        else:
+            r = await self.provider.request("lyric", {"id": mid})
         if r.ok and isinstance(r.data, dict) and r.data.get("lines"):
             return r.data
         if eff_name:

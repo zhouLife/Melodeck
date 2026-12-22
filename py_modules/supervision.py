@@ -155,6 +155,29 @@ class Supervision:
             self._select(which)
             await self._bootstrap_provider(self.selection)
 
+    async def _ensure_rust_provider_ready(self, which: str) -> bool:
+        """Ensure bin/provider is running and credentials for `which` are bootstrapped
+        without altering the UI's currently browsed self.selection."""
+        if which not in ("qq", "ncm"):
+            return False
+        if not await self._ensure_provider_process():
+            return False
+        booted = getattr(self, "_bootstrapped_providers", None)
+        if booted is None:
+            booted = set()
+            self._bootstrapped_providers = booted
+        if which not in booted:
+            booted.add(which)
+            cred = (getattr(self, "settings", {}).get("accounts") or {}).get(which)
+            if cred:
+                r = await self.provider.request("set_credential", {"cred": cred}, provider=which)
+                new_cred = r.data.get("refreshed") if r.ok else None
+                if new_cred:
+                    self.settings.setdefault("accounts", {})[which] = new_cred
+                    music_settings.save_settings(self.settings)
+                    log("bridge", "own", "info", f"{which} credential auto-refreshed, persisted")
+        return True
+
     async def _ensure_provider_process(self) -> bool:
         """Ensure the Rust provider binary is running (without changing self.selection).
         Used as a rustls+webpki-roots fallback for local/Audius lyric lookups on SteamOS."""
@@ -186,6 +209,7 @@ class Supervision:
     async def _spawn_provider(self) -> bool:
         """拉起统一 provider 进程并等它连入;失败时报稳定错误码并返回 False。"""
         self.provider.end_session()
+        self._bootstrapped_providers = set()
         child_process.stop_child(self.provider_proc)
         self.provider_proc = None
         self.provider_error = None
@@ -224,15 +248,26 @@ class Supervision:
         self.provider_error = None
         cred = (self.settings.get("accounts") or {}).get(sel.provider)
         if cred:
-            r = await self.provider.request("set_credential", {"cred": cred})
+            r = await self.provider.request("set_credential", {"cred": cred}, provider=sel.provider)
             if not self._is_selected(sel):
                 return
+            booted = getattr(self, "_bootstrapped_providers", None)
+            if booted is None:
+                booted = set()
+                self._bootstrapped_providers = booted
+            booted.add(sel.provider)
             new_cred = r.data.get("refreshed") if r.ok else None
             if new_cred:
                 self.settings.setdefault("accounts", {})[sel.provider] = new_cred
                 music_settings.save_settings(self.settings)
                 log("bridge", "own", "info", f"{sel.provider} credential auto-refreshed, persisted")
             self._kick_seed_liked()
+        else:
+            booted = getattr(self, "_bootstrapped_providers", None)
+            if booted is None:
+                booted = set()
+                self._bootstrapped_providers = booted
+            booted.add(sel.provider)
 
     async def _stop_process(self, proc):
         child_process.stop_child(proc)
