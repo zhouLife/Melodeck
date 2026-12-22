@@ -87,6 +87,36 @@ const S = {
   quality: null as Quality | null,
 };
 
+const qamListeners = new Set<() => void>();
+let primingPromise: Promise<void> | null = null;
+const QAM_LOAD_TIMEOUT_MS = 6000;
+
+function notifyQam() {
+  for (const fn of [...qamListeners]) {
+    try {
+      fn();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout")), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 function loginStatusText(status: string): string {
   return t(("login" + status.charAt(0).toUpperCase() + status.slice(1)) as any) || status;
 }
@@ -354,11 +384,31 @@ export function QAM() {
   const [status, ss] = useState(S.status);
   const [account, sa] = useState<Account | null>(S.account);
 
-  const setView = (v: View) => ((S.view = v), sv(v));
-  const setProvider = (p: Provider) => ((S.provider = p), sp(p));
-  const setQr = (q: string | null) => ((S.qr = q), sq(q));
-  const setStatus = (s: string) => ((S.status = s), ss(s));
-  const setAccount = (a: Account | null) => ((S.account = a), sa(a));
+  const setView = (v: View) => {
+    S.view = v;
+    sv(v);
+    notifyQam();
+  };
+  const setProvider = (p: Provider) => {
+    S.provider = p;
+    sp(p);
+    notifyQam();
+  };
+  const setQr = (q: string | null) => {
+    S.qr = q;
+    sq(q);
+    notifyQam();
+  };
+  const setStatus = (s: string) => {
+    S.status = s;
+    ss(s);
+    notifyQam();
+  };
+  const setAccount = (a: Account | null) => {
+    S.account = a;
+    sa(a);
+    notifyQam();
+  };
   const [cacheSize, ssz] = useState<number | null>(S.cacheSize);
   const setCacheSize = (n: number | null) => ((S.cacheSize = n), ssz(n));
   const [quality, sqa] = useState<Quality | null>(S.quality);
@@ -410,22 +460,59 @@ export function QAM() {
   }, []);
 
   useEffect(() => {
-    if (S.primed) return;
-    S.primed = true;
-    api
-      .getProvider()
+    const sync = () => {
+      sv(S.view);
+      sp(S.provider);
+      sq(S.qr);
+      ss(S.status);
+      sa(S.account);
+    };
+    qamListeners.add(sync);
+    sync();
+    return () => {
+      qamListeners.delete(sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (S.primed || primingPromise) return;
+    primingPromise = withTimeout(api.getProvider(), QAM_LOAD_TIMEOUT_MS)
       .then((st) => {
+        S.primed = true;
         if (st.error) reportError(errorText(st.error), "qam");
         if (st.provider && st.loggedIn) {
-          setProvider(st.provider as Provider);
-          void showAccount(st.provider as Provider);
-        } else {
-          setView("pick");
+          S.provider = st.provider as Provider;
+          if (isZeroLogin(S.provider)) {
+            S.account = null;
+            S.view = "account";
+            notifyQam();
+            return Promise.resolve();
+          }
+          notifyQam();
+          return withTimeout(api.getAccount(), QAM_LOAD_TIMEOUT_MS)
+            .then((acc) => {
+              S.account = acc;
+              S.view = "account";
+              notifyQam();
+            })
+            .catch(() => {
+              S.account = null;
+              S.view = "account";
+              notifyQam();
+            });
         }
+        S.view = "pick";
+        notifyQam();
+        return Promise.resolve();
       })
       .catch((e) => {
-        setView("pick");
-        reportError(e instanceof Error ? e.message : String(e), "qam");
+        S.view = "pick";
+        notifyQam();
+        const msg = e instanceof Error ? e.message : String(e);
+        reportError(msg === "timeout" ? errorText("timeout") : msg, "qam");
+      })
+      .finally(() => {
+        primingPromise = null;
       });
   }, []);
 

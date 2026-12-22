@@ -9,7 +9,7 @@ import urllib.request
 from typing import Any
 from xml.sax.saxutils import escape
 
-USER_AGENT = "Melodeck/0.1.0 (https://github.com/zhouLife/Melodeck)"
+USER_AGENT = "Melodeck/0.2.0 (https://github.com/zhouLife/Melodeck)"
 
 _CA_CANDIDATES = (
     "/etc/ssl/certs/ca-certificates.crt",

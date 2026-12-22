@@ -4,33 +4,32 @@ loopback HTTP Range streaming proxy for bin/player.
 Zero external pip dependencies and zero sudo required in Steam Deck Game Mode.
 """
 
-from __future__ import annotations
-
 import asyncio
 import base64
 from collections import OrderedDict
 import hashlib
-import io
-import ipaddress
 import json
-import mimetypes
 import os
 from pathlib import Path
 import re
-import secrets
 import shutil
-import socket
 import ssl
-import subprocess
-import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 
 SUPPORTED_AUDIO = {".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".oga"}
+_AUDIO_MIMES = {
+    ".mp3": "audio/mpeg",
+    ".flac": "audio/flac",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 STANDARD_COVER_STEMS = {"cover", "folder", "front", "album", "artwork", "thumb"}
 MAX_SCAN_DEPTH = 8
@@ -39,9 +38,9 @@ MAX_SMB_CACHE_FILES = 3
 MAX_COVER_BYTES = 8 * 1024 * 1024
 MAX_LRC_BYTES = 256 * 1024
 STREAM_CHUNK = 64 * 1024
-USER_AGENT = "Melodeck/0.1.0"
+USER_AGENT = "Melodeck/0.2.0"
 
-_SESSION_SECRET = secrets.token_hex(16)
+_SESSION_SECRET = os.urandom(16).hex()
 _STORE_LOCK = threading.Lock()
 _SERVERS: dict[str, dict] | None = None
 
@@ -52,12 +51,21 @@ _DIR_CACHE_TTL = 45.0
 _SMB_CACHE_LOCK = threading.Lock()
 _SMB_CACHE: OrderedDict[str, Path] = OrderedDict()
 
-_STREAM_LOCK = asyncio.Lock()
+_STREAM_LOCK: asyncio.Lock | None = None
 _STREAM_SERVER: asyncio.AbstractServer | None = None
 _STREAM_PORT: int = 0
 
 _LAN_UNVERIFIED_CTX = ssl._create_unverified_context()
 _VERIFIED_CTX: ssl.SSLContext | None = None
+
+_IPV4_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
+_XML_RESP_RE = re.compile(r"<(?:[A-Za-z0-9_.-]+:)?response\b[^>]*>([\s\S]*?)</(?:[A-Za-z0-9_.-]+:)?response>", re.IGNORECASE)
+_XML_HREF_RE = re.compile(r"<(?:[A-Za-z0-9_.-]+:)?href\b[^>]*>([\s\S]*?)</(?:[A-Za-z0-9_.-]+:)?href>", re.IGNORECASE)
+_XML_PROPSTAT_RE = re.compile(r"<(?:[A-Za-z0-9_.-]+:)?propstat\b[^>]*>([\s\S]*?)</(?:[A-Za-z0-9_.-]+:)?propstat>", re.IGNORECASE)
+_XML_STATUS_RE = re.compile(r"<(?:[A-Za-z0-9_.-]+:)?status\b[^>]*>([\s\S]*?)</(?:[A-Za-z0-9_.-]+:)?status>", re.IGNORECASE)
+_XML_COLL_RE = re.compile(r"<(?:[A-Za-z0-9_.-]+:)?collection\b", re.IGNORECASE)
+_XML_LEN_RE = re.compile(r"<(?:[A-Za-z0-9_.-]+:)?getcontentlength\b[^>]*>\s*(\d+)\s*</", re.IGNORECASE)
+_XML_CHAR_REF_RE = re.compile(r"&#(x[0-9a-fA-F]+|\d+);")
 
 
 def _get_settings_dir() -> Path:
@@ -69,7 +77,7 @@ def _get_settings_dir() -> Path:
             return Path(d)
     except Exception:
         pass
-    return Path(tempfile.gettempdir()) / "melodeck-settings"
+    return Path(os.environ.get("TEMP") or "/tmp") / "melodeck-settings"
 
 
 def _get_runtime_dir() -> Path:
@@ -81,7 +89,7 @@ def _get_runtime_dir() -> Path:
             return Path(d)
     except Exception:
         pass
-    return Path(tempfile.gettempdir()) / "melodeck-runtime"
+    return Path(os.environ.get("TEMP") or "/tmp") / "melodeck-runtime"
 
 
 def _servers_path() -> Path:
@@ -156,13 +164,24 @@ def _is_private_host(host: str) -> bool:
     h = (host or "").strip().strip("[]").lower()
     if not h:
         return False
-    if h in ("localhost",) or h.endswith((".local", ".lan", ".internal", ".home", ".localdomain")):
+    if h == "localhost" or h.endswith((".local", ".lan", ".internal", ".home", ".localdomain")):
         return True
-    try:
-        ip = ipaddress.ip_address(h)
-        return ip.is_private or ip.is_loopback or ip.is_link_local
-    except ValueError:
+    m = _IPV4_RE.match(h)
+    if m:
+        a, b, c, d = (int(m.group(i)) for i in range(1, 5))
+        if all(0 <= x <= 255 for x in (a, b, c, d)):
+            if a == 10 or a == 127:
+                return True
+            if a == 192 and b == 168:
+                return True
+            if a == 169 and b == 254:
+                return True
+            if a == 172 and 16 <= b <= 31:
+                return True
         return False
+    if h == "::1" or h.startswith(("fe80:", "fc", "fd")):
+        return True
+    return False
 
 
 def _ssl_context_for_host(host: str) -> ssl.SSLContext:
@@ -295,48 +314,66 @@ _PROPFIND_BODY = (
 )
 
 
-def _xml_local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+def _xml_unescape(text: str) -> str:
+    if "&" not in text:
+        return text
+
+    def _repl(match: re.Match) -> str:
+        code = match.group(1)
+        try:
+            return chr(int(code[1:], 16) if code.startswith(("x", "X")) else int(code))
+        except (ValueError, OverflowError):
+            return match.group(0)
+
+    out = _XML_CHAR_REF_RE.sub(_repl, text)
+    return (
+        out.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", '"')
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+    )
 
 
 def _parse_propfind_xml(xml_bytes: bytes, req_url: str, base_url: str) -> list[dict]:
-    root = ET.fromstring(xml_bytes)
+    xml_text = xml_bytes.decode("utf-8", errors="replace")
     req_path = urllib.parse.unquote(urllib.parse.urlsplit(req_url).path).rstrip("/")
     base_path = urllib.parse.unquote(urllib.parse.urlsplit(base_url).path).rstrip("/")
 
     entries: list[dict] = []
     seen: set[str] = set()
-    for elem in root:
-        if _xml_local(elem.tag) != "response":
+    for resp_match in _XML_RESP_RE.finditer(xml_text):
+        block = resp_match.group(1)
+        href_match = _XML_HREF_RE.search(block)
+        if not href_match:
             continue
-        href = ""
-        is_dir = False
-        size = 0
-        for child in elem:
-            ctag = _xml_local(child.tag)
-            if ctag == "href" and child.text:
-                href = child.text.strip()
-            elif ctag == "propstat":
-                status_ok = True
-                prop_el = None
-                for ps in child:
-                    ptag = _xml_local(ps.tag)
-                    if ptag == "status" and ps.text:
-                        if " 4" in ps.text or " 5" in ps.text:
-                            status_ok = False
-                    elif ptag == "prop":
-                        prop_el = ps
-                if status_ok and prop_el is not None:
-                    for pr in prop_el:
-                        rtag = _xml_local(pr.tag)
-                        if rtag == "resourcetype":
-                            for rt in pr:
-                                if _xml_local(rt.tag) == "collection":
-                                    is_dir = True
-                        elif rtag == "getcontentlength" and pr.text and pr.text.strip().isdigit():
-                            size = int(pr.text.strip())
+        href = _xml_unescape(href_match.group(1).strip())
         if not href:
             continue
+
+        is_dir = False
+        size = 0
+        propstats = list(_XML_PROPSTAT_RE.finditer(block))
+        if propstats:
+            for ps_match in propstats:
+                ps_body = ps_match.group(1)
+                st_match = _XML_STATUS_RE.search(ps_body)
+                if st_match:
+                    st_text = st_match.group(1)
+                    if " 4" in st_text or " 5" in st_text:
+                        continue
+                if _XML_COLL_RE.search(ps_body):
+                    is_dir = True
+                len_match = _XML_LEN_RE.search(ps_body)
+                if len_match:
+                    size = int(len_match.group(1))
+        else:
+            if _XML_COLL_RE.search(block):
+                is_dir = True
+            len_match = _XML_LEN_RE.search(block)
+            if len_match:
+                size = int(len_match.group(1))
+
         raw_path = urllib.parse.unquote(urllib.parse.urlsplit(href).path).rstrip("/")
         if raw_path == req_path:
             continue
@@ -392,7 +429,8 @@ def _webdav_propfind_sync(server: dict, subpath: str = "", timeout: float = 8.0)
             raise ValueError("not_webdav") from err
         raise RuntimeError(f"http_{err.code}") from err
     except urllib.error.URLError as err:
-        if isinstance(err.reason, (TimeoutError, socket.timeout)):
+        reason = err.reason
+        if isinstance(reason, TimeoutError) or "timed out" in str(reason or err).lower():
             raise TimeoutError("timeout") from err
         raise ConnectionError("connect_failed") from err
 
@@ -409,14 +447,17 @@ def _find_smbclient() -> str | None:
 
 def _run_smbclient(
     smb_bin: str, args: list[str], username: str, password: str, timeout: float = 10.0
-) -> subprocess.CompletedProcess:
+):
+    import subprocess
+
     auth_file: str | None = None
     try:
         cmd = [smb_bin]
         if username or password:
             rt_dir = _get_runtime_dir()
             rt_dir.mkdir(parents=True, exist_ok=True)
-            fd, auth_file = tempfile.mkstemp(prefix="md-smb-", dir=str(rt_dir))
+            auth_file = str(rt_dir / f"md-smb-{os.urandom(8).hex()}")
+            fd = os.open(auth_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             if hasattr(os, "fchmod"):
                 os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -1010,7 +1051,7 @@ async def _handle_stream_client(reader: asyncio.StreamReader, writer: asyncio.St
                 k, v = line.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
         range_hdr = headers.get("range")
-        ctype = mimetypes.guess_type(subpath)[0] or "application/octet-stream"
+        ctype = _AUDIO_MIMES.get(Path(subpath).suffix.lower(), "application/octet-stream")
 
         if server.get("protocol") == "smb":
             local_file = await asyncio.to_thread(_smb_fetch_to_cache, server, subpath)
@@ -1107,9 +1148,16 @@ async def _handle_stream_client(reader: asyncio.StreamReader, writer: asyncio.St
             pass
 
 
+def _get_stream_lock() -> asyncio.Lock:
+    global _STREAM_LOCK
+    if _STREAM_LOCK is None:
+        _STREAM_LOCK = asyncio.Lock()
+    return _STREAM_LOCK
+
+
 async def ensure_stream_server() -> int:
     global _STREAM_SERVER, _STREAM_PORT
-    async with _STREAM_LOCK:
+    async with _get_stream_lock():
         if _STREAM_SERVER is not None and _STREAM_PORT > 0:
             return _STREAM_PORT
         server = await asyncio.start_server(_handle_stream_client, "127.0.0.1", 0)
@@ -1121,7 +1169,7 @@ async def ensure_stream_server() -> int:
 
 async def stop_stream_server() -> None:
     global _STREAM_SERVER, _STREAM_PORT
-    async with _STREAM_LOCK:
+    async with _get_stream_lock():
         srv = _STREAM_SERVER
         _STREAM_SERVER = None
         _STREAM_PORT = 0

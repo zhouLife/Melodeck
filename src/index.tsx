@@ -1,6 +1,7 @@
 import { definePlugin, routerHook } from "@decky/api";
 import { staticClasses } from "@decky/ui";
 import { FaMusic } from "react-icons/fa";
+import VERSION from "melodeck:version";
 
 import { Boundary } from "./Boundary";
 import { Page, ROUTE } from "./Page";
@@ -57,7 +58,15 @@ export default definePlugin(() => {
   enableMenuInjection(); // 左侧 Steam 菜单注入「音乐」入口(可选增强,失败不影响 QAM/账号页入口)
   return {
     name: "Melodeck",
-    titleView: <div className={staticClasses.Title}>{"Melodeck"}</div>,
+    titleView: (
+      <div
+        className={staticClasses.Title}
+        style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}
+      >
+        <span>Melodeck</span>
+        <span style={{ fontSize: "0.62em", opacity: 0.65, fontWeight: 500 }}>v{VERSION}</span>
+      </div>
+    ),
     icon: <FaMusic />,
     content: (
       <Boundary>
